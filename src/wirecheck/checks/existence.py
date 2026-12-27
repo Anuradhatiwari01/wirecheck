@@ -8,7 +8,8 @@ import sys
 from collections.abc import Iterator
 from pathlib import PurePosixPath
 
-from ..model import Finding, HiddenUse, Module, NameUse, Severity
+from ..deps import _NEWER_STDLIB
+from ..model import Finding, HiddenUse, ImportRef, Module, NameUse, Severity
 from . import CheckContext, bound_spec, close_matches, did_you_mean, finding, signature_hint
 
 _BUILTIN_NAMES = set(dir(builtins)) | {
@@ -311,6 +312,57 @@ def _tops_imported_before(ctx: CheckContext) -> set[str]:
     return tops
 
 
+def _older_than(ctx: CheckContext, path: str, needed: tuple[int, int]) -> bool:
+    lowest = ctx.deps.min_python(path)
+    return lowest is not None and lowest < needed
+
+
+def _needed_before(ctx: CheckContext, top: str, needed: tuple[int, int]) -> bool:
+    """Code outside this change already fails without `top` on the old versions."""
+    for m in (*ctx.index.by_path.values(), *ctx.index.scripts.values()):
+        changed = m.path in ctx.changes.changed_files
+        for imp in m.imports:
+            if imp.level or imp.module.split(".")[0] != top or (changed and ctx.is_new_line(m, imp.line)):
+                continue
+            guarded = imp.in_try or imp.type_checking or imp.version_checked or imp.in_function
+            if not (guarded or m.is_test) and _older_than(ctx, m.path, needed):
+                return True
+    return False
+
+
+def _imported_under_a_guard(ctx: CheckContext, m: Module) -> bool:
+    """`m` is itself only imported after a version check or inside `try`, such as a `_py311` module."""
+    return any(
+        (imp.version_checked or imp.in_try) and m.name in (imp.module, f"{imp.module}.{imp.name}")
+        for other in ctx.index.by_path.values()
+        for imp in other.imports
+    )
+
+
+def _too_new_for_project(ctx: CheckContext, m: Module, imp: ImportRef, top: str) -> Finding | None:
+    """A standard library module that the oldest Python in `requires-python` does not have."""
+    needed, backport = _NEWER_STDLIB[top]
+    if imp.version_checked or imp.type_checking or (m.is_test and imp.in_function):
+        return None
+    if not _older_than(ctx, m.path, needed) or ctx.deps.is_declared(top):
+        return None
+    if _imported_under_a_guard(ctx, m) or _needed_before(ctx, top, needed):
+        return None
+    version = "{}.{}".format(*needed)
+    lowest = "{}.{}".format(*ctx.deps.min_python(m.path))
+    fallback = f", with `{backport}` from PyPI as the fallback" if backport else ""
+    return finding(
+        "WC102",
+        Severity.WARNING if imp.in_function or not ctx.is_library(m) else Severity.ERROR,
+        m,
+        imp.line,
+        f"`{top}` is new in Python {version}, but `requires-python` allows Python {lowest}",
+        f"Raise `requires-python` to `>={version}`, or import it under `if sys.version_info >= "
+        f"({needed[0]}, {needed[1]})` or `try` / `except ImportError`{fallback}.",
+        top,
+    )
+
+
 def unknown_packages(ctx: CheckContext) -> Iterator[Finding]:
     """WC102: third-party imports that are not installed or not declared."""
     deps = ctx.deps
@@ -319,6 +371,7 @@ def unknown_packages(ctx: CheckContext) -> Iterator[Finding]:
     for m in ctx.changed_modules():
         is_setup_py = PurePosixPath(m.path).name == "setup.py"
         seen: set[str] = set()
+        too_new: set[str] = set()
         optional = {imp.module.split(".")[0] for imp in m.imports if imp.in_try and not imp.level}
         for imp in m.imports:
             if imp.level or not imp.module or imp.in_try or not ctx.is_new_line(m, imp.line):
@@ -330,6 +383,11 @@ def unknown_packages(ctx: CheckContext) -> Iterator[Finding]:
                 continue  # optional elsewhere in the module, e.g. `if has_simplejson: from simplejson ...`
             if ctx.index.exists_near(m.path, top):
                 continue  # a module next to (or above) this file, imported by bare name
+            if top in _NEWER_STDLIB:
+                if top not in too_new and (problem := _too_new_for_project(ctx, m, imp, top)):
+                    too_new.add(top)
+                    yield problem
+                continue
             seen.add(top)
             if top in existing_tops:
                 continue  # the project already imports it elsewhere: not new to this change

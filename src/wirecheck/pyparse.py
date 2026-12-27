@@ -49,6 +49,10 @@ _DYNAMIC_IMPORT_CALLS = {
 }
 _LOGGING_MODULES = {"logging", "structlog", "loguru"}
 
+# What an `if` reads when it asks about the Python version, or whether a module is there at all.
+_VERSION_READS = {"version_info", "hexversion", "python_version", "python_version_tuple", "find_spec"}
+_VERSION_FLAG = re.compile(r"(?i)(^|_)py(thon)?_?((ge|gte|lt)_?)?3")  # `PY311`, `IS_PY3_11`, from a compat module
+
 
 def resolve_relative(module: str, is_package: bool, level: int, target: str | None) -> str:
     """Turn `from ..x import y` inside `module` into an absolute dotted name."""
@@ -246,6 +250,8 @@ class _Collector(ast.NodeVisitor):
         self.func_depth = 0
         self.try_depth = 0
         self.type_checking_depth = 0
+        self.version_depth = 0
+        self.version_flags: set[str] = set()  # names assigned from a look at the version
         self.envs: list[dict[str, str]] = []
         self._handled: set[int] = set()
         self._value_reads: dict[
@@ -380,8 +386,10 @@ class _Collector(ast.NodeVisitor):
         if self._at_top:
             self.own_name = node.name
         self.func_depth += 1
+        outer_version_depth = self.version_depth  # an early `return` covers only the rest of this function
         for stmt in node.body:
             self.visit(stmt)
+        self.version_depth = outer_version_depth
         self.func_depth -= 1
         if self._at_top:
             self.own_name = ""
@@ -522,6 +530,10 @@ class _Collector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
+        if not self.func_depth and self._reads_version(node.value):
+            names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+            self.version_flags |= names
+            self.version_depth += "pytestmark" in names  # the whole module is skipped on other versions
         self._mark_read(node.value, "result", node)
         self._record_assign_targets(node.targets, node.lineno, getattr(node, "end_lineno", node.lineno))
         if (
@@ -582,6 +594,7 @@ class _Collector(ast.NodeVisitor):
                     in_try=self.try_depth > 0,
                     in_function=self.func_depth > 0,
                     type_checking=self.type_checking_depth > 0,
+                    version_checked=self.version_depth > 0,
                 )
             )
             if alias.name.split(".")[0] in _LOGGING_MODULES:
@@ -605,6 +618,7 @@ class _Collector(ast.NodeVisitor):
                         in_try=self.try_depth > 0,
                         in_function=self.func_depth > 0,
                         type_checking=self.type_checking_depth > 0,
+                        version_checked=self.version_depth > 0,
                     )
                 )
                 continue
@@ -620,6 +634,7 @@ class _Collector(ast.NodeVisitor):
                     in_try=self.try_depth > 0,
                     in_function=self.func_depth > 0,
                     type_checking=self.type_checking_depth > 0,
+                    version_checked=self.version_depth > 0,
                 )
             )
 
@@ -674,6 +689,13 @@ class _Collector(ast.NodeVisitor):
 
     visit_AsyncWith = visit_With
 
+    def _reads_version(self, node: ast.AST) -> bool:
+        for sub in ast.walk(node):
+            name = sub.id if isinstance(sub, ast.Name) else sub.attr if isinstance(sub, ast.Attribute) else ""
+            if name in _VERSION_READS or name in self.version_flags or _VERSION_FLAG.search(name):
+                return True
+        return False
+
     def visit_If(self, node: ast.If) -> None:
         test = node.test
         is_tc = (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
@@ -687,7 +709,9 @@ class _Collector(ast.NodeVisitor):
         )
         if is_main and not self.func_depth:
             self.mod.is_entry = True
+        versioned = self._reads_version(test)
         self.visit(test)
+        self.version_depth += versioned
         if is_tc:
             self.type_checking_depth += 1
         for stmt in node.body:
@@ -696,6 +720,13 @@ class _Collector(ast.NodeVisitor):
             self.type_checking_depth -= 1
         for stmt in node.orelse:
             self.visit(stmt)
+        # `if sys.version_info < (3, 11): raise ...` leaves every later line behind the check too.
+        leaves = isinstance(node.body[-1], (ast.Raise, ast.Return)) or (
+            isinstance(node.body[-1], ast.Expr)
+            and isinstance(node.body[-1].value, ast.Call)
+            and pyfacts.dotted(node.body[-1].value.func).rsplit(".", 1)[-1] in ("exit", "skip")
+        )
+        self.version_depth -= versioned and not leaves
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         last = node.body[-1]

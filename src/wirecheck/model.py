@@ -183,6 +183,7 @@ class ImportRef:
     in_try: bool = False  # inside try/except (optional dependency)
     type_checking: bool = False  # inside `if TYPE_CHECKING:`
     in_function: bool = False  # a lazy import inside a function body
+    version_checked: bool = False  # only reached after the code looked at the Python version
 
 
 @dataclass
