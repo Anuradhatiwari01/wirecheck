@@ -375,6 +375,10 @@ def _walk_own(nodes: list[ast.stmt]):
             stack.append(child)
 
 
+def is_generator(node: FunctionNode) -> bool:
+    return any(isinstance(sub, (ast.Yield, ast.YieldFrom)) for sub in _walk_own(node.body))
+
+
 def _unreachable_assertions(body: list[ast.stmt]) -> set[int]:
     """Nodes whose assertions never count: after a top-level return or inside a swallowed try/with."""
     ignored: set[int] = set()

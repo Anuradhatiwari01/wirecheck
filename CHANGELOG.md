@@ -7,6 +7,8 @@
   rules do not read notebooks yet. New Claude Code hooks also run after `NotebookEdit`; for a hook you already have, add
   it to the `matcher`.
 - WC105 checks the name after `super()` when the class has exactly one base class, in the project (#247).
+- WC202 reports an old `with` or `async with` on a function or method that lost `@contextmanager` or
+  `@asynccontextmanager` and still yields (#327).
 
 **Fewer false alarms**
 - WC103 knows that `from app import Net` gives a class when `app/__init__.py` imports it from `Net.py` (#279).

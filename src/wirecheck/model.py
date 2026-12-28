@@ -93,6 +93,7 @@ class Symbol:
     test_patched_calls: list[str] = field(default_factory=list)  # monkeypatched targets asserted directly
     test_unchecked: str = ""  # "no-assert" | "bare-compare" when a test checks nothing
     property_value: str = ""  # definite literal or simple return annotation for a property getter
+    is_generator: bool = False  # the body yields and the name is not assigned again
 
     @property
     def is_dunder(self) -> bool:
@@ -137,6 +138,7 @@ class CallSite:
     kwstar: bool = False  # **kwargs at the call
     expects_error: bool = False  # inside `with pytest.raises(TypeError)` and friends: a bad call on purpose
     end_line: int = 0  # last line of a call written over several lines
+    with_statement: str = ""  # "with" | "async with" when the call is what the statement enters
 
     @property
     def checkable(self) -> bool:
