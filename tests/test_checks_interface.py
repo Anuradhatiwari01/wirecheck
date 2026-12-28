@@ -1169,6 +1169,36 @@ def test_wc203_script_that_also_exists_next_to_the_dockerfile(repo):
     assert not findings_for(repo.check(), "WC203")
 
 
+@pytest.mark.parametrize(
+    ("header", "deco"),
+    [
+        ("from contextlib import contextmanager\n", "@contextmanager\n"),
+        ("from contextlib import asynccontextmanager\n", "@asynccontextmanager\n"),
+        ("import contextlib\n", "@contextlib.contextmanager\n"),
+        ("import contextlib as cl\n", "@cl.asynccontextmanager\n"),
+    ],
+)
+def test_wc201_contextlib_decorators_preserve_signature(repo, header, deco):
+    src = f'{header}{deco}def session(name):\n    yield name\n\ndef run():\n    with session("a", "b"):\n        pass\n'
+    repo.write({"app/__init__.py": "", "app/main.py": src})
+    (f,) = findings_for(repo.check(), "WC201")
+    assert f.symbol == "app.main.session"
+
+
+@pytest.mark.parametrize(
+    ("header", "deco"),
+    [
+        ("def contextmanager(fn):\n    return fn\n", "@contextmanager\n"),
+        ("from custom_lib import contextmanager\n", "@contextmanager\n"),
+        ("import custom_lib as contextlib\n", "@contextlib.asynccontextmanager\n"),
+    ],
+)
+def test_wc201_non_contextlib_decorators_stay_untrusted(repo, header, deco):
+    src = f'{header}{deco}def session(name):\n    yield name\n\ndef run():\n    with session("a", "b"):\n        pass\n'
+    repo.write({"app/__init__.py": "", "app/main.py": src})
+    assert not findings_for(repo.check(), "WC201")
+
+
 # WC202: a lost context manager --------------------------------------------------------
 _MANAGER = "from contextlib import contextmanager\n\n\n@contextmanager\ndef session(name=None):\n    yield 1\n"
 _BARE = "def session(name=None):\n    yield 1\n"
