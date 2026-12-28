@@ -7,6 +7,8 @@
   rules do not read notebooks yet. New Claude Code hooks also run after `NotebookEdit`; for a hook you already have, add
   it to the `matcher`.
 - WC105 checks the name after `super()` when the class has exactly one base class, in the project (#247).
+- WC202 reports old calls that do not await a function that became async, and calls that still await one that no longer
+  is (#236).
 - WC202 reports an old `with` or `async with` on a function or method that lost `@contextmanager` or
   `@asynccontextmanager` and still yields (#327).
 
@@ -14,6 +16,10 @@
 - WC103 knows that `from app import Net` gives a class when `app/__init__.py` imports it from `Net.py` (#279).
 - WC103 leaves an attribute alone that `hasattr`, `except AttributeError` or `pytest.raises(AttributeError)` guards, and
   one that another copy of the module defines, such as a file next to a script (#279).
+
+**Catches more**
+- WC401 warns when the real body of an existing function became a single `return` of a constant, such as
+  `return True` (#106).
 
 ## 0.6.0 (2026-12-28)
 
