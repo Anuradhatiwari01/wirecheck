@@ -1239,6 +1239,8 @@ def test_wc202_with_on_a_static_method_that_lost_contextmanager(tmp_path):
         "class session:\n    def __enter__(self):\n        return 1\n\n    def __exit__(self, *exc):\n        pass\n",
         "from app.tools import managed\n\n\n@managed\ndef session(name=None):\n    yield 1\n",
         "from app.tools import Lock\n\n\ndef session(name=None):\n    return Lock()\n",
+        "from contextlib import contextmanager\n\n\ndef session(name=None):\n"
+        "    @contextmanager\n    def inner():\n        yield 1\n\n    return inner()\n",
         "from contextlib import contextmanager\n\n\n" + _BARE + "\n\nsession = contextmanager(session)\n",
         "from contextlib import contextmanager\n\n\n"
         + _BARE

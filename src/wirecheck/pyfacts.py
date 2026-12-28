@@ -556,7 +556,9 @@ def _walk_own(nodes: list[ast.stmt]):
 
 
 def is_generator(node: FunctionNode) -> bool:
-    return any(isinstance(sub, (ast.Yield, ast.YieldFrom)) for sub in _walk_own(node.body))
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)  # a `yield` in there is not from this function
+    own = [stmt for stmt in node.body if not isinstance(stmt, nested)]
+    return any(isinstance(sub, (ast.Yield, ast.YieldFrom)) for sub in _walk_own(own))
 
 
 def _unreachable_assertions(body: list[ast.stmt]) -> set[int]:
