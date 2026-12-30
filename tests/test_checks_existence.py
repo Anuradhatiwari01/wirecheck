@@ -2428,3 +2428,77 @@ def test_wc101_uvicorn_run_near_misses_stay_silent(repo, code):
     ).commit("main")
     repo.write({"app/start.py": code})
     assert not findings_for(repo.check(), "WC101")
+
+
+def _argparse_source(body, options='parser.add_argument("--dry-run", action="store_true")'):
+    lines = [*options.splitlines(), "args = parser.parse_args()", *body.splitlines()]
+    head = "import argparse\n\n\ndef main():\n    parser = argparse.ArgumentParser()\n"
+    return head + "".join(f"    {line}\n" for line in lines)
+
+
+def _argparse_findings(tmp_path, source, base="x = 1\n"):
+    repo = Repo(tmp_path).write({"app/cli.py": base}).commit()
+    repo.write({"app/cli.py": source})
+    return findings_for(repo.check(), "WC201")
+
+
+@pytest.mark.parametrize(
+    ("options", "read"),
+    [
+        ('parser.add_argument("--dry-run", action="store_true")', "dryrun"),
+        ('parser.add_argument("-n", "--dry-run", "--simulate")', "n"),
+        ('parser.add_argument("-n", "--dry-run", "--simulate")', "simulate"),
+        ('parser.add_argument("--out", dest="target")', "out"),
+        ('parser.add_argument("in-file")', "in_file"),
+        ('group = parser.add_argument_group("g")\ngroup.add_argument("--dry-run")', "dryrun"),
+        ('parser.add_mutually_exclusive_group().add_argument("--dry-run")', "dryrun"),
+        ('parser.add_argument("--version", action="version", version="1")', "version"),
+    ],
+)
+def test_wc201_argparse_option_read_under_a_wrong_name(tmp_path, options, read):
+    [found] = _argparse_findings(tmp_path, _argparse_source(f"print(args.{read})", options))
+    assert f"is stored as `{read}`" in found.message
+
+
+@pytest.mark.parametrize(
+    ("options", "body"),
+    [
+        ('parser.add_argument("--dry-run")', "print(args.dry_run)"),
+        ('parser.add_argument("-v")\nparser.add_argument("in-file")', "print(args.v)"),
+        ('parser.add_argument("--color", action=argparse.BooleanOptionalAction)', "print(args.color)"),
+        ('parser.add_argument("--x", action=MyAction)', "print(args.other)"),
+        ("parser.add_argument(*FLAGS)", "print(args.other)"),
+        ('parser.add_argument("--x", **extra)', "print(args.other)"),
+        ("parser.set_defaults(func=print)", "args.func()"),
+        ('sub = parser.add_subparsers(dest="cmd")', "print(args.other)"),
+        ("add_common(parser)", "print(args.other)"),
+        ("", "args.seen = 1\nprint(args.seen)"),
+        ("", "setup(args)\nprint(args.added)"),
+        ("", "vars(args)['added'] = 1\nprint(args.added)"),
+        ("", "for item in [1, 2]:\n    print(args.added)\n    setup(args)"),
+        ("", 'if hasattr(args, "added"):\n    print(args.added)'),
+        ("", "try:\n    print(args.added)\nexcept AttributeError:\n    pass"),
+        ("", "args = load()\nprint(args.added)"),
+        ("", 'if "added" in args:\n    print(args.added)'),
+        ('action = parser.add_argument("--x")\naction.dest = "y"', "print(args.y)"),
+    ],
+)
+def test_wc201_argparse_read_that_may_work(tmp_path, options, body):
+    assert not _argparse_findings(tmp_path, _argparse_source(body, options))
+
+
+@pytest.mark.parametrize("arguments", ["parents=[base]", 'prefix_chars="+"'], ids=["parents", "prefix_chars"])
+def test_wc201_argparse_parser_that_cannot_be_known(tmp_path, arguments):
+    source = _argparse_source("print(args.other)").replace("ArgumentParser()", f"ArgumentParser({arguments})")
+    assert not _argparse_findings(tmp_path, source)
+
+
+def test_wc201_argparse_renamed_option_breaks_an_old_read(tmp_path):
+    base = _argparse_source("print(args.dryrun)", 'parser.add_argument("--dryrun")')
+    [found] = _argparse_findings(tmp_path, _argparse_source("print(args.dryrun)"), base=base)
+    assert "`dry_run`" in found.hint
+
+
+def test_wc201_argparse_old_wrong_read_is_not_reported_again(tmp_path):
+    base = _argparse_source("print(args.dryrun)")
+    assert not _argparse_findings(tmp_path, base + "    print(1)\n", base=base)

@@ -163,7 +163,8 @@ RULE_DOCS = {
     "WC201": "A project function, method or class is called with arguments it does not accept: an unknown "
     "keyword, too many positional arguments, or a missing required argument. "
     "Example: `create_user(email, role='admin')` when the signature is `create_user(email, name=None)`. "
-    "Also reports calls to a project module.",
+    "Also reports calls to a project module. "
+    "Also an argparse option read under a name the parser never sets.",
     "WC202": "The change edits a signature and an existing call site elsewhere no longer fits it. "
     "Example: adding a required `tenant` parameter to `charge()` while billing.py still calls `charge(amount)`. "
     "Also mismatched async usage and instantiated subclasses missing a newly required abstract method.",
