@@ -146,7 +146,8 @@ DEFAULT_OFF = {"WC506", "WC507"}
 RULE_DOCS = {
     "WC100": "A changed file does not parse, so no other rule can check it. "
     "Example: `def f(:` left behind by an interrupted edit. Reported as information only when the file "
-    "did not parse before the change either.",
+    "did not parse before the change either. "
+    "Also a warning for syntax that is newer than `requires-python` allows.",
     "WC101": "An import names a project module or symbol that does not exist. "
     "Example: `from app.users import fetch_user` when app/users.py defines `get_user`. "
     'The target of `mock.patch("app.users.fetch_user")` is checked the same way.',

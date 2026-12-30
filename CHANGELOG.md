@@ -27,6 +27,8 @@
 **Catches more**
 - WC201 checks the arguments of `super().__init__()` when the class has exactly one base class, in the project (#92).
 - WC201 checks the arguments of other `super().method()` calls the same way (#313).
+- WC100 warns on new `match`, `except*`, `type` statements and type parameter lists when `requires-python` allows a
+  Python that cannot parse them (#420).
 - WC201 reports a Flask route whose path and function parameters do not have the same names (#435).
 - WC201 reports a click option whose name the command function does not accept (#434).
 - WC105 reports `with` or `async with` on a project class that does not have the context manager methods (#316).
