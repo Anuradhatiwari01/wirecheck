@@ -1599,3 +1599,58 @@ def test_wc201_click_group_command_and_imported_names(repo):
 def test_wc201_click_near_misses_stay_silent(repo, decorated):
     repo.write({"app/cli.py": f"import click\n\n\n{decorated}    return 1\n"})
     assert not findings_for(repo.check(), "WC201")
+
+
+# WC201: Flask routes ------------------------------------------------------------------
+FLASK = "from flask import Blueprint, Flask\n\napp = Flask(__name__)\nbp = Blueprint('b', __name__)\n\n\n"
+
+
+@pytest.mark.parametrize(
+    "route, problem",
+    [
+        ('@app.get("/users/<int:user_id>")\ndef show(uid):\n', "passes `user_id` to `show`"),
+        ('@bp.route("/users/<user_id>")\ndef show(uid=None):\n', "passes `user_id` to `show`"),
+        ('@app.route("/users")\ndef show(uid):\n', "`show` needs `uid`"),
+        ('@app.route("/users")\n@app.route("/users/<uid>")\ndef show(uid):\n', "`show` needs `uid`"),
+    ],
+)
+def test_wc201_flask_route_that_does_not_fit_the_function(repo, route, problem):
+    repo.write({"app/web.py": f"{FLASK}{route}    return ''\n"})
+    (f,) = findings_for(repo.check(), "WC201")
+    assert problem in f.message and "app/web.py" in f.hint, f
+
+
+def test_wc201_flask_parameter_renamed_under_an_old_route(repo):
+    repo.write({"app/web.py": f"{FLASK}@app.get('/users/<user_id>')\ndef show(user_id): return user_id\n"}).commit()
+    repo.write({"app/web.py": f"{FLASK}@app.get('/users/<user_id>')\ndef show(uid): return uid\n"})
+    (f,) = findings_for(repo.check(), "WC201")
+    assert "passes `user_id`" in f.message, f
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        '@app.get("/users/<int:user_id>")\ndef show(user_id):\n',
+        '@app.get("/users/<int:user_id>")\ndef show(**kwargs):\n',
+        '@app.route("/users")\n@app.route("/users/<uid>")\ndef show(uid=None):\n',
+        '@bp.get("/posts")\ndef show(user_id):\n',
+        '@app.get("/users", defaults={"uid": 1})\ndef show(uid):\n',
+        '@app.get("/users", subdomain="<uid>")\ndef show(uid):\n',
+        '@app.get(PREFIX + "/users")\ndef show(uid):\n',
+        '@app.get("/users/<user_id>")\n@load_user\ndef show(user):\n',
+        "@app.before_request\ndef show(uid):\n",
+    ],
+)
+def test_wc201_flask_near_misses_stay_silent(repo, route):
+    repo.write({"app/web.py": f"{FLASK}{route}    return ''\n"})
+    assert not findings_for(repo.check(), "WC201")
+
+
+def test_wc201_flask_silent_without_flask_or_with_a_url_value_preprocessor(repo):
+    route = '@app.get("/users/<user_id>")\ndef show(uid):\n    return uid\n'
+    repo.write({"app/web.py": f"from other import app\n\n\n{route}"})
+    assert not findings_for(repo.check(), "WC201")
+    repo.write(
+        {"app/web.py": FLASK + route, "app/hooks.py": "from app.web import app\n\napp.url_value_preprocessor(print)\n"}
+    )
+    assert not findings_for(repo.check(), "WC201")

@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 
 from ..index import _NON_SYMBOL_EXTS, ProjectIndex, Ref, _signature_trusted
 from ..model import CallSite, Finding, ImportRef, Module, ParamSpec, Severity, Symbol
-from ..pyparse import _SUPPRESS_RE, _ignored_rules
+from ..pyparse import _SUPPRESS_RE, _dotted, _ignored_rules
 from . import CheckContext, bound_spec, did_you_mean, finding, signature_hint
 from .wiring import _read_text
 
@@ -303,6 +303,118 @@ def bad_click_options(ctx: CheckContext) -> Iterator[Finding]:
                         m,
                         option.lineno,
                         f"click passes `{name}` to `{node.name}`, which has no such parameter",
+                        f"{close} {hint}" if close else hint,
+                        f"{m.name}.{node.name}",
+                    )
+
+
+_ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch"}
+_PATH_NAME = re.compile(r"<(?:[^<>]*:)?(\w+)>")
+
+
+def _flask_apps(tree: ast.Module) -> set[str] | None:
+    """Names assigned from `Flask(...)`, or None when the module does not import Flask."""
+    imports_flask, constructors = False, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "flask":
+                    imports_flask = True
+                    constructors.add(f"{alias.asname or alias.name}.Flask")
+        elif isinstance(node, ast.ImportFrom) and node.module == "flask" and not node.level:
+            imports_flask = True
+            constructors.update(a.asname or a.name for a in node.names if a.name == "Flask")
+    if not imports_flask:
+        return None
+    return {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        and isinstance(node.value, ast.Call)
+        and _dotted(node.value.func) in constructors
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    }
+
+
+def _routes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ast.Call, str, str]]:
+    """(decorator, receiver, path) for each route; empty when the arguments cannot be worked out."""
+    routes = []
+    for deco in node.decorator_list:
+        if not (
+            isinstance(deco, ast.Call)
+            and isinstance(deco.func, ast.Attribute)
+            and isinstance(deco.func.value, ast.Name)
+            and deco.func.attr in _ROUTE_METHODS
+        ):
+            return []  # another decorator may add or take arguments
+        keywords = {kw.arg: kw.value for kw in deco.keywords}
+        path = deco.args[0] if deco.args else keywords.get("rule")
+        if keywords.keys() & {None, "defaults", "host", "subdomain"}:
+            return []
+        if not (isinstance(path, ast.Constant) and isinstance(path.value, str) and path.value.startswith("/")):
+            return []
+        routes.append((deco, deco.func.value.id, path.value))
+    return routes
+
+
+def bad_flask_routes(ctx: CheckContext) -> Iterator[Finding]:
+    """WC201: a Flask route whose path and function parameters do not have the same names."""
+    idx = ctx.index
+    if idx.resolve("flask") is not None:
+        return  # a project module called `flask`
+    if idx.referencing_modules("url_value_preprocessor") or idx.referencing_modules("app_url_value_preprocessor"):
+        return  # a hook that rewrites the arguments
+    for m in ctx.changed_modules():
+        if m.language != "python" or m.path in ctx.notebooks:
+            continue
+        source = _read_text(ctx, m.path, encoding="utf-8-sig")
+        if not source or "flask" not in source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        apps = _flask_apps(tree)
+        if apps is None:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or node.args.kwarg is not None:
+                continue
+            args = node.args
+            accepted = [a.arg for a in (*args.args, *args.kwonlyargs)]
+            positional = [*args.posonlyargs, *args.args]
+            required = [a.arg for a in positional[: len(positional) - len(args.defaults)]]
+            required += [a.arg for a, default in zip(args.kwonlyargs, args.kw_defaults, strict=True) if default is None]
+            signature = range(node.lineno, max(node.body[0].lineno, node.lineno + 1))
+            for deco, receiver, path in _routes(node):
+                lines = [*range(deco.lineno, (deco.end_lineno or deco.lineno) + 1), *signature]
+                if not any(ctx.is_new_line(m, n) for n in lines):
+                    continue
+                passed = _PATH_NAME.findall(path)
+                problems = [
+                    (name, f"the route `{path}` passes `{name}` to `{node.name}`, which has no such parameter")
+                    for name in passed
+                    if name not in accepted
+                ]
+                if not problems and receiver in apps:  # a blueprint prefix can fill the other parameters
+                    problems = [
+                        (name, f"`{node.name}` needs `{name}`, which the route `{path}` does not pass")
+                        for name in required
+                        if name not in passed
+                    ]
+                for name, message in problems:
+                    hint = (
+                        f"Use the same names in the path and in `{node.name}({', '.join(accepted)})` "
+                        f"at {m.path}:{node.lineno}."
+                    )
+                    close = did_you_mean(name, accepted if name in passed else passed)
+                    yield finding(
+                        "WC201",
+                        Severity.ERROR,
+                        m,
+                        deco.lineno,
+                        message,
                         f"{close} {hint}" if close else hint,
                         f"{m.name}.{node.name}",
                     )
@@ -1284,7 +1396,7 @@ def _dangling(m: Module, line: int, module: str, name: str, new_name: str) -> Fi
 
 
 RULES = {
-    "WC201": lambda ctx: chain(bad_calls(ctx), bad_replace_calls(ctx), bad_click_options(ctx)),
+    "WC201": lambda ctx: chain(bad_calls(ctx), bad_replace_calls(ctx), bad_click_options(ctx), bad_flask_routes(ctx)),
     "WC202": broken_callers,
     "WC203": dangling_references,
 }
