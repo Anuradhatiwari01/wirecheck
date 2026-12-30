@@ -1654,3 +1654,17 @@ def test_wc201_flask_silent_without_flask_or_with_a_url_value_preprocessor(repo)
         {"app/web.py": FLASK + route, "app/hooks.py": "from app.web import app\n\napp.url_value_preprocessor(print)\n"}
     )
     assert not findings_for(repo.check(), "WC201")
+
+
+@pytest.mark.parametrize(
+    "app",
+    [
+        "from flask_openapi3 import OpenAPI\napp = OpenAPI(__name__)",
+        "class App(Flask):\n    pass\napp = App(__name__)",
+    ],
+)
+def test_wc201_flask_routes_of_another_app_class_stay_silent(repo, app):
+    repo.write(
+        {"app/web.py": f"from flask import Flask\n{app}\n\n@app.get('/u/<int:uid>')\ndef user(path):\n    return 'x'\n"}
+    )
+    assert not findings_for(repo.check(), "WC201")

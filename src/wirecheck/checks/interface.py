@@ -312,29 +312,32 @@ _ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch"}
 _PATH_NAME = re.compile(r"<(?:[^<>]*:)?(\w+)>")
 
 
-def _flask_apps(tree: ast.Module) -> set[str] | None:
-    """Names assigned from `Flask(...)`, or None when the module does not import Flask."""
-    imports_flask, constructors = False, set()
+def _flask_apps(tree: ast.Module) -> tuple[set[str], set[str]] | None:
+    """(names assigned from `Flask(...)`, names from another call but `Blueprint(...)`); None without a Flask import."""
+    imports_flask, constructors, blueprints = False, set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "flask":
                     imports_flask = True
                     constructors.add(f"{alias.asname or alias.name}.Flask")
+                    blueprints.add(f"{alias.asname or alias.name}.Blueprint")
         elif isinstance(node, ast.ImportFrom) and node.module == "flask" and not node.level:
             imports_flask = True
             constructors.update(a.asname or a.name for a in node.names if a.name == "Flask")
+            blueprints.update(a.asname or a.name for a in node.names if a.name == "Blueprint")
     if not imports_flask:
         return None
-    return {
-        target.id
+    made = [
+        (target.id, _dotted(node.value.func))
         for node in ast.walk(tree)
-        if isinstance(node, ast.Assign | ast.AnnAssign)
-        and isinstance(node.value, ast.Call)
-        and _dotted(node.value.func) in constructors
+        if isinstance(node, ast.Assign | ast.AnnAssign) and isinstance(node.value, ast.Call)
         for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
         if isinstance(target, ast.Name)
-    }
+    ]
+    # flask_openapi3 and similar classes pass the path values in their own way.
+    others = {name for name, call in made if call not in constructors | blueprints}
+    return {name for name, call in made if call in constructors}, others
 
 
 def _routes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ast.Call, str, str]]:
@@ -375,9 +378,10 @@ def bad_flask_routes(ctx: CheckContext) -> Iterator[Finding]:
             tree = ast.parse(source)
         except SyntaxError:
             continue
-        apps = _flask_apps(tree)
-        if apps is None:
+        found = _flask_apps(tree)
+        if found is None:
             continue
+        apps, others = found
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or node.args.kwarg is not None:
                 continue
@@ -389,7 +393,7 @@ def bad_flask_routes(ctx: CheckContext) -> Iterator[Finding]:
             signature = range(node.lineno, max(node.body[0].lineno, node.lineno + 1))
             for deco, receiver, path in _routes(node):
                 lines = [*range(deco.lineno, (deco.end_lineno or deco.lineno) + 1), *signature]
-                if not any(ctx.is_new_line(m, n) for n in lines):
+                if receiver in others or not any(ctx.is_new_line(m, n) for n in lines):
                     continue
                 passed = _PATH_NAME.findall(path)
                 problems = [
