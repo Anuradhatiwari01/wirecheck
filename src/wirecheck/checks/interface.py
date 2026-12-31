@@ -116,6 +116,45 @@ def _method_target(idx: ProjectIndex, class_fq: str, name: str, via_instance: bo
     return Target(f"{owner_name}.{name}", spec, skip, "call", sym, f"{owner}.{name}", via_instance, True)
 
 
+def _super_search_known(idx: ProjectIndex, base: str, name: str) -> bool:
+    """Whether the search for `name` that starts at `base` ends where we can see it."""
+    for fq in (base, *_ancestors(idx, base)):
+        mod, info = idx.class_info(fq)  # type: ignore[misc]
+        if any(imp.alias == info.name for imp in mod.imports):
+            return False  # a fallback for a failed import: the imported class may be the one that runs
+        if name in info.methods:
+            break
+        if name in info.class_attrs or len(idx.class_bases(fq)) > 1:
+            return False  # made at run time, or the order of several bases decides which one runs
+        if name == "__init__" and any(b.split("[")[0].endswith("Protocol") for b in info.bases):
+            return False  # Python gives a protocol an `__init__` that accepts anything
+    return True
+
+
+# Python passes the class or nothing to these without a decorator that says so.
+_IMPLICIT_METHODS = {"__new__", "__init_subclass__", "__class_getitem__"}
+
+
+def _super_method_target(idx: ProjectIndex, m: Module, acc: MemberAccess) -> Target | None:
+    """What `super().method(...)` runs, when the one base class and the method are known."""
+    name = acc.type_expr.removeprefix("@super:")
+    info = m.classes.get(name)  # missing when another file has the same module name
+    base = idx.super_class(m, name)
+    if info is None or base is None or acc.attr in _IMPLICIT_METHODS or not _super_search_known(idx, base, acc.attr):
+        return None
+    for caller in info.methods:
+        sym = m.symbols.get(f"{name}.{caller}")
+        if sym is not None and sym.line <= acc.line <= sym.end_line:
+            break
+    else:
+        return None
+    kind = info.method_kinds.get(caller)
+    # A static method has no object for `super()`, and an unknown decorator may change what it gets.
+    if caller in _IMPLICIT_METHODS or kind == "static" or not _signature_trusted(sym, m):
+        return None
+    return _method_target(idx, base, acc.attr, via_instance=kind != "class")
+
+
 def _super_init_target(idx: ProjectIndex, m: Module, acc: MemberAccess) -> Target | None:
     """What `super().__init__(...)` runs, when the one base class and its constructor are known."""
     name = acc.type_expr.removeprefix("@super:")
@@ -123,18 +162,8 @@ def _super_init_target(idx: ProjectIndex, m: Module, acc: MemberAccess) -> Targe
     if init is None or not init.line <= acc.line <= init.end_line:
         return None  # `__new__` or a classmethod passes the object itself as the first argument
     base = idx.super_class(m, name)
-    if base is None:
+    if base is None or not _super_search_known(idx, base, "__init__"):
         return None
-    for fq in (base, *_ancestors(idx, base)):
-        mod, info = idx.class_info(fq)  # type: ignore[misc]
-        if any(imp.alias == info.name for imp in mod.imports):
-            return None  # a fallback for a failed import: the imported class may be the one that runs
-        if "__init__" in info.methods:
-            break
-        if "__init__" in info.class_attrs or len(idx.class_bases(fq)) > 1:
-            return None  # made at run time, or the order of several bases decides which one runs
-        if any(b.split("[")[0].endswith("Protocol") for b in info.bases):
-            return None  # Python gives a protocol an `__init__` that accepts anything
     mod, info = idx.class_info(base)  # type: ignore[misc]
     target = _class_target(idx, Ref("class", base, mod.name, info.name))
     return replace(target, label=f"{target.label}.__init__") if target is not None else None
@@ -207,8 +236,9 @@ def _call_targets(ctx: CheckContext, m: Module) -> Iterator[tuple[CallSite, Targ
     for acc in m.member_accesses:
         if acc.call is None or not acc.call.checkable:
             continue
-        if acc.attr == "__init__" and acc.type_expr.startswith("@super:"):
-            target = _super_init_target(idx, m, acc)
+        if acc.type_expr.startswith("@super:"):
+            find = _super_init_target if acc.attr == "__init__" else _super_method_target
+            target = find(idx, m, acc)
             if target is not None:
                 yield acc.call, target
             continue

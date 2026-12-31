@@ -519,6 +519,105 @@ def test_wc201_super_init_silent(repo, code):
     assert not findings_for(repo.check(), "WC201")
 
 
+SUPER_METHOD = """import ext
+
+
+class Base:
+    def total(self):
+        return 0
+
+    def add(self, item):
+        return item
+
+    @classmethod
+    def build(cls, name):
+        return name
+
+    @staticmethod
+    def parse(text):
+        return text
+
+    @property
+    def label(self):
+        return str
+
+    @ext.inject
+    def wrapped(self):
+        pass
+
+    def __new__(cls, *args):
+        return super().__new__(cls)
+
+
+class Mid(Base):
+    pass
+
+
+class Extra:
+    def total(self, a):
+        return a
+"""
+
+
+def _method(bases, call, header="run(self, *args, **opts)", decorator=""):
+    return f"class Child({bases}):\n{decorator}    def {header}:\n        {call}\n"
+
+
+@pytest.mark.parametrize(
+    "code, problem",
+    [
+        (_method("Base", "super().total(1, 2)"), "`Base.total(...)` takes at most 0"),
+        (_method("Base", "super().add()"), "missing required argument `item`"),
+        (_method("Base", "super().add(itme=1)"), "has no parameter `itme`"),
+        (_method("Mid", "super().add()"), "missing required argument `item`"),  # inherited from `Base`
+        (_method("Base", "super().build()"), "missing required argument `name`"),
+        (_method("Base", "super().parse()"), "missing required argument `text`"),
+        (_method("Base", "super().build()", "make(cls)", "    @classmethod\n"), "missing required argument `name`"),
+    ],
+)
+def test_wc201_super_method(repo, code, problem):
+    repo.write({"app/child.py": f"{SUPER_METHOD}\n\n{code}"})
+    (f,) = findings_for(repo.check(), "WC201")
+    assert problem in f.message, f
+    assert "Signature:" in f.hint and "app/child.py" in f.hint
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        _method("Base", "super().total()"),
+        _method("Base", "super().add(item=1)"),
+        _method("Mid", "super().add(1)"),
+        _method("Base", 'super().build("a")'),
+        _method("Base", 'super().parse("a")'),
+        _method("Base", "super().total(*args)"),
+        _method("Base", "super().total(**opts)"),
+        _method("Base", "super().label()"),  # calls what the property gives
+        _method("Base", "super().wrapped(1)"),
+        _method("Base", "super().missing(1)"),  # that is WC105
+        _method("Base", "super().__new__(cls)", "__new__(cls)"),
+        # in a class method the object is passed by hand
+        _method("Base", "super().add(obj, 1)", "make(cls, obj)", "    @classmethod\n"),
+        _method("Base", "super().total(obj)", "__new__(cls, obj)"),
+        _method("Base", "super().total(1, 2)", "run(x)", "    @staticmethod\n"),
+        _method("Base", "super().total(obj)", "make(cls, obj)", "    @ext.class_method\n"),
+        # with several bases, here or further down, the final class decides what comes next
+        _method("Base, Extra", "super().total(1)"),
+        _method("Base", "super().total(1)") + "\n\nclass Final(Child, Extra):\n    pass\n",
+        "class Both(Mid, Extra):\n    pass\n\n\n" + _method("Both", "super().total(1)"),
+        # a base that cannot be read completely
+        _method("ext.Model", "super().total(1)"),
+        "class Outer(ext.Model):\n    pass\n\n\n" + _method("Outer", "super().total(1)"),
+        "class Made(Base):\n    total = ext.make()\n\n\n" + _method("Made", "super().total(1)"),
+        "try:\n    from ext import Web\nexcept ImportError:\n    class Web:\n        def total(self):\n"
+        "            pass\n\n\n" + _method("Web", "super().total(1)"),
+    ],
+)
+def test_wc201_super_method_silent(repo, code):
+    repo.write({"app/child.py": f"{SUPER_METHOD}\n\n{code}"})
+    assert not findings_for(repo.check(), "WC201")
+
+
 def test_wc201_silent_for_decorated_function(repo):
     repo.write(
         {
