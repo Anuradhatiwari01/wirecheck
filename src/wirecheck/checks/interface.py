@@ -361,8 +361,28 @@ def _calls_to_modules(ctx: CheckContext, m: Module) -> Iterator[Finding]:
             )
 
 
+def _awaits_plain_value(idx: ProjectIndex, m: Module, call: CallSite, target: Target) -> bool:
+    """`await f()` where `f` is a plain function that only gives values nobody can await."""
+    sym = target.sym
+    if call.result_use != "await" or m.is_test:
+        return False  # a test may patch the function, and a wrong `await` fails the test itself
+    if sym is None or not sym.returns_plain_value or sym.name in idx.foreign_attr_stores:
+        return False
+    if not target.is_method:
+        return sym.kind == "function"  # for a class, `sym` is its `__init__`
+    # The object may be of a subclass that gets an `async def` of this name, its own or from another base.
+    owner = target.fq.rpartition(".")[0]
+    info = idx.classes[owner][1]
+    if info.dynamic or idx.is_mixin(owner) or sym.name in info.instance_attrs | info.class_attrs:
+        return False
+    return all(
+        idx.lookup_member_owner(child, sym.name) == owner and None not in idx.class_bases(child)
+        for child in idx.descendants(owner)
+    )
+
+
 def bad_calls(ctx: CheckContext) -> Iterator[Finding]:
-    """WC201: calls to modules or calls with incompatible arguments."""
+    """WC201: calls to modules, calls with incompatible arguments, or `await` on a plain function."""
     yield from _none_result_misuses(ctx)
     yield from methods_without_self(ctx)
     for m in ctx.changed_modules():
@@ -372,6 +392,17 @@ def bad_calls(ctx: CheckContext) -> Iterator[Finding]:
                 continue
             problem = bind_problem(target, call)
             if problem is None:
+                if _awaits_plain_value(ctx.index, m, call, target):
+                    yield finding(
+                        "WC201",
+                        Severity.ERROR,
+                        m,
+                        call.line,
+                        f"`{target.label}(...)` is not async and its result cannot be awaited",
+                        "Remove the `await`, or make it an `async def`. "
+                        f"Signature: {signature_hint(target.label, _display_spec(target), target.sym)}",
+                        target.fq,
+                    )
                 continue
             hint = "Signature: " + signature_hint(target.label, _display_spec(target), target.sym)
             if "has no parameter" in problem or "has no field" in problem:

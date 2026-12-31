@@ -592,6 +592,9 @@ class _Collector(ast.NodeVisitor):
                 property_value=pyfacts.property_value(node) if self.class_stack else "",
                 call_result=pyfacts.call_result(node),
                 returns_only_none=(qual not in self.mod.symbols and pyfacts.returns_only_none(node)),
+                returns_plain_value=(
+                    qual not in self.mod.symbols and not self.type_checking_depth and pyfacts.returns_plain_value(node)
+                ),
                 is_generator=pyfacts.is_generator(node),
             )
             sym = self.mod.symbols[qual]
@@ -1571,7 +1574,7 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         mod.module_lambdas[bound_name] = None
     for sym in mod.top_level():
         if sym.kind == "function" and sym.name in (collector.module_rebound | collector.rebound):
-            sym.returns_only_none = False
+            sym.returns_only_none = sym.returns_plain_value = False
     mod.top_bound_lines = dict(collector.module_scope.binds)
     mod.hidden_loads = [
         HiddenUse(use.name, use.line, collector.bound_lines[use.name])

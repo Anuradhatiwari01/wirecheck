@@ -391,14 +391,19 @@ def result_uses(tree: ast.Module) -> dict[int, str]:
     shared: set[tuple[int, str]] = set()  # names that a nested or an outer function may use as well
     stored: list[tuple[int, str, int]] = []  # `x = load()` in a function: (function, "x", id of the call)
     rebound: set[str] = set()  # builtins to which the file gives another meaning
+    tried: set[int] = set()  # inside `try: ... except TypeError`, where an `await` may fail on purpose
     todo: list[tuple[ast.AST, tuple[int, ...]]] = [(tree, ())]
     while todo:
         node, functions = todo.pop()
         if isinstance(node, _USES_VALUES):
             for part in _used_as_value(node):
                 uses[id(part)] = "value"
+        if isinstance(node, (ast.Try, ast.TryStar)) and any(
+            _names_exception(h.type, {"TypeError"}) for h in node.handlers
+        ):
+            tried.update(id(sub) for sub in _walk_own(node.body))
         match node if isinstance(node, _TELLS_USE) else None:
-            case ast.Await(value=value):
+            case ast.Await(value=value) if id(node) not in tried:
                 uses[id(value)] = "await"
             case ast.Name(id=name, ctx=ctx):
                 if functions:
@@ -589,7 +594,7 @@ def none_result_uses(tree: ast.Module) -> dict[int, list[tuple[str, int]]]:
     return uses
 
 
-def call_result(node: FunctionNode) -> str:
+def call_result(node: FunctionNode, trust_annotation: bool = True) -> str:
     """`Symbol.call_result` for an undecorated function, or one whose decorators keep its result."""
     returns: list[ast.Return] = []
     values: dict[str, list[ast.expr]] = {}  # `x = [1]` -> what the name is given
@@ -599,6 +604,7 @@ def call_result(node: FunctionNode) -> str:
     while todo:
         sub = todo.pop()
         if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            bound.update(name for inner in ast.walk(sub) if isinstance(inner, ast.Nonlocal) for name in inner.names)
             continue
         generator = generator or isinstance(sub, (ast.Yield, ast.YieldFrom))
         if isinstance(sub, ast.Return):
@@ -607,6 +613,8 @@ def call_result(node: FunctionNode) -> str:
             values.setdefault(sub.targets[0].id, []).append(sub.value)
         elif isinstance(sub, ast.Name) and not isinstance(sub.ctx, ast.Load):
             bound[sub.id] += 1
+        elif isinstance(sub, ast.MatchAs) and sub.name:
+            bound[sub.name] += 1
         elif isinstance(sub, (ast.Global, ast.Nonlocal)):
             bound.update(sub.names)
         todo += ast.iter_child_nodes(sub)
@@ -614,7 +622,7 @@ def call_result(node: FunctionNode) -> str:
         return "async generator" if generator else "coroutine"
     if generator:
         return "value"
-    if node.returns is not None:
+    if trust_annotation and node.returns is not None:
         declared = node.returns.value if isinstance(node.returns, ast.Subscript) else node.returns
         name = str(declared.value) if isinstance(declared, ast.Constant) else dotted(declared)
         return "value" if name in _PLAIN_TYPES else ""
@@ -623,6 +631,13 @@ def call_result(node: FunctionNode) -> str:
     bound.update(a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg))
     plain_names = {n for n, given in values.items() if bound[n] == len(given) and all(map(_never_awaitable, given))}
     return "value" if all(_never_awaitable(r.value, plain_names) for r in returns) else ""
+
+
+def returns_plain_value(node: FunctionNode) -> bool:
+    """Whether every `return` of a plain function gives a literal or nothing, whatever its annotation says."""
+    if isinstance(node, ast.AsyncFunctionDef) or node.decorator_list or is_generator(node):
+        return False
+    return call_result(node, trust_annotation=False) == "value"
 
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
