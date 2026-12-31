@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterator
 from pathlib import PurePosixPath
 
+from ..gitdiff import PYTHON_SUFFIXES
 from ..model import Finding, Module, Severity, Symbol
 from . import CheckContext, finding, location
 
@@ -772,7 +773,7 @@ def _missing_env_example_vars(ctx: CheckContext) -> Iterator[Finding]:
     template_vars_cache: dict[str, set[str]] = {}
     base_vars: set[str] = set()
     for rel, base_src in ctx.changes.base_sources.items():
-        if rel.endswith(".py") and base_src:
+        if rel.endswith(PYTHON_SUFFIXES) and base_src:
             base_vars.update(name for _, name in _required_environ_reads(base_src))
 
     for m in ctx.changed_modules():
@@ -829,7 +830,7 @@ def co_change_missed(ctx: CheckContext) -> Iterator[Finding]:
         partner = rule.consequent
         if partner in touched or not ctx.index.has_file(partner) or rule.antecedent in ctx.changes.new_files:
             continue
-        code = partner.endswith(".py")
+        code = partner.endswith(PYTHON_SUFFIXES)
         yield finding(
             "WC304",
             Severity.WARNING if code else Severity.INFO,

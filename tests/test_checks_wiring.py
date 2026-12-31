@@ -203,6 +203,22 @@ def test_wc302_new_module_never_imported(repo):
     assert not findings_for(repo.check(), "WC301")  # reported once, at module level
 
 
+def test_wc302_silent_for_a_pyw_script(repo):
+    # A .pyw file is a Windows GUI script, not an importable module: it must be
+    # checked like Python code but never flagged as an unwired module.
+    repo.write({"app/gui.pyw": "def run():\n    return 'gui'\n"})
+    result = repo.check()
+    assert result.files_checked == ["app/gui.pyw"]
+    assert result.findings == []
+
+
+def test_pyw_script_is_parsed_and_checked(repo):
+    repo.write({"app/gui.pyw": "def run():\n    return missing_window()\n"})
+    (f,) = repo.check().findings
+    assert (f.rule, f.path, f.line) == ("WC104", "app/gui.pyw", 2)
+    assert "missing_window" in f.message
+
+
 def test_wc302_is_an_error_when_every_sibling_is_imported(tmp_path):
     from helpers_repo import Repo
 
