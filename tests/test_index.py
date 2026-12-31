@@ -138,6 +138,16 @@ def test_cache_round_trip_preserves_none_result_uses(tmp_path):
     assert call.none_result_uses == [("attribute", 3)]
 
 
+def test_cache_round_trip_preserves_sequence_use(tmp_path):
+    source = "def load(): return [1]\nlen(load())\n"
+    first = make(tmp_path, {"m.py": source}, use_cache=True)
+    first.save_cache()
+    second = build_index(tmp_path, Config(root=tmp_path), use_cache=True)
+    (call,) = [nc.call for nc in second.modules["m"].name_calls if nc.callee == "load"]
+    assert second.stats["parsed"] == 0
+    assert call.sequence_use == "len()"
+
+
 def test_cache_keeps_modules_not_serialized_copies(tmp_path):
     first = make(tmp_path, FILES, use_cache=True)
     assert first._parse_used

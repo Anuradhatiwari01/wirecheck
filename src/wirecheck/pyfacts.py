@@ -383,9 +383,11 @@ def _truth_parts(node: ast.expr) -> list[ast.expr]:
     return [p for v in node.values for p in _truth_parts(v)] if isinstance(node, ast.BoolOp) else [node]
 
 
-def result_uses(tree: ast.Module) -> dict[int, str]:
-    """`id(call)` -> `CallSite.result_use` for every call whose result is awaited or used as a plain value."""
+def result_uses(tree: ast.Module) -> tuple[dict[int, str], dict[int, str]]:
+    """`id(call)` -> `CallSite.result_use` for every call whose result is awaited or used as a plain value,
+    and `id(call)` -> `CallSite.sequence_use`."""
     uses: dict[int, str] = {}
+    sequences: dict[int, str] = {}
     builtin_args: list[tuple[str, int]] = []
     names: dict[tuple[int, str], list[ast.Name]] = {}  # (function, name) -> where the function reads or binds it
     shared: set[tuple[int, str]] = set()  # names that a nested or an outer function may use as well
@@ -397,6 +399,8 @@ def result_uses(tree: ast.Module) -> dict[int, str]:
         if isinstance(node, _USES_VALUES):
             for part in _used_as_value(node):
                 uses[id(part)] = "value"
+            if isinstance(node, ast.Subscript):
+                sequences[id(node.value)] = "[...]"
         match node if isinstance(node, _TELLS_USE) else None:
             case ast.Await(value=value):
                 uses[id(value)] = "await"
@@ -426,6 +430,8 @@ def result_uses(tree: ast.Module) -> dict[int, str]:
             functions = (*functions, id(node))
         todo += [(c, functions) for c in ast.iter_child_nodes(node) if not isinstance(c, _LEAVES)]
     uses.update((arg, "value") for name, arg in builtin_args if name not in rebound)
+    if not {"len", "*"} & rebound:  # a star import may bring its own `len`
+        sequences.update((arg, "len()") for name, arg in builtin_args if name == "len")
     for function, name, call in stored:
         found = names[(function, name)]
         reads = [n for n in found if isinstance(n.ctx, ast.Load)]
@@ -433,7 +439,7 @@ def result_uses(tree: ast.Module) -> dict[int, str]:
         once = (function, name) not in shared and len(found) == len(reads) + 1
         if once and all(uses.get(id(n)) == "value" for n in reads):
             uses[call] = "value"
-    return uses
+    return uses, sequences
 
 
 _PLAIN_TYPES = {"int", "float", "bool", "str", "bytes", "complex", "list", "tuple", "dict", "set", "frozenset", "None"}

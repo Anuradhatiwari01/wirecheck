@@ -2866,3 +2866,84 @@ def test_wc201_typed_dict_unrelated_get_or_update_still_reports(tmp_path, guard)
     repo = Repo(tmp_path).write({"app/__init__.py": "", "app/movies.py": code})
     (f,) = findings_for(repo.check(), "WC201")
     assert (f.line, f.message) == (10, "`Movie` has no key `titel`")
+
+
+_LOADER = """
+def load():
+    return [1]
+
+
+class Store:
+    def rows(self):
+        return [1]
+"""
+_GENERATOR = """
+def load():
+    yield 1
+
+
+class Store:
+    def rows(self):
+        yield from [1]
+"""
+_IMPORTS = "from app.load import Store, load\n"
+
+
+def _generator_findings(tmp_path, caller, before=_LOADER, after=_GENERATOR):
+    repo = Repo(tmp_path).write({"app/__init__.py": "", "app/load.py": before, "app/use.py": caller}).commit()
+    repo.write({"app/load.py": after})
+    return findings_for(repo.check(), "WC202")
+
+
+@pytest.mark.parametrize(
+    ("caller", "label", "use"),
+    [
+        (_IMPORTS + "len(load())\n", "load", "len()"),
+        (_IMPORTS + "load()[0]\n", "load", "[...]"),
+        ("from app.load import load as fetch\nfetch()[1:]\n", "load", "[...]"),
+        ("from app import load\nlen(load.load())\n", "load", "len()"),
+        (_IMPORTS + "def f():\n    store = Store()\n    return len(store.rows())\n", "Store.rows", "len()"),
+        (_IMPORTS + "def f(store: Store):\n    return store.rows()[0]\n", "Store.rows", "[...]"),
+    ],
+)
+def test_wc202_function_that_becomes_a_generator(tmp_path, caller, label, use):
+    (f,) = _generator_findings(tmp_path, caller)
+    assert f.path == "app/use.py"
+    assert f.message.startswith(f"`{label}` now has a `yield` (app/load.py:")
+    assert f"so `{use}` on its result raises TypeError" in f.message
+    assert "`list(...)`" in f.hint
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "for row in load():\n    print(row)\n",
+        "len(list(load()))\n",
+        "list(load())[0]\n",
+        "rows = load()\n",
+        "def len(x):\n    return 0\n\n\nlen(load())\n",
+        "import pytest\nwith pytest.raises(TypeError):\n    len(load())\n",
+        "def f(store):\n    return len(store.rows())\n",
+        "class Fixed(Store):\n    def rows(self):\n        return [1]\n\n\n"
+        "def f(store: Store):\n    return len(store.rows())\n",
+        "from app import load as module\nmodule.load = lambda: [1]\nlen(load())\n",
+    ],
+)
+def test_wc202_generator_result_used_in_a_way_that_may_work_is_silent(tmp_path, caller):
+    assert not _generator_findings(tmp_path, _IMPORTS + caller)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_LOADER, _LOADER.replace("return [1]\n\n", "def inner():\n        yield 1\n\n    return list(inner())\n\n")),
+        (_GENERATOR, _GENERATOR.replace("yield 1", "yield 2")),
+        (_LOADER, "from app.deco import collect\n\n\n@collect\ndef load():\n    yield 1\n"),
+        ("def load():\n    raise NotImplementedError\n", "def load():\n    yield 1\n"),
+        ("def load():\n    print()\n", "def load():\n    yield 1\n"),
+        (_LOADER, "def load():\n    yield 1\n\n\nload = list_of(load)\n"),
+    ],
+    ids=["nested-yield", "was-a-generator", "decorated", "was-a-stub", "returned-none", "wrapped"],
+)
+def test_wc202_unclear_or_unchanged_generator_is_silent(tmp_path, before, after):
+    assert not _generator_findings(tmp_path, "from app.load import load\nlen(load())\n", before, after)

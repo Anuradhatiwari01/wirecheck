@@ -153,6 +153,7 @@ class CallSite:
     # else for a coroutine), or "" when it may still be awaited: passed on, returned, stored, ...
     result_use: str = ""
     with_statement: str = ""  # "with" | "async with" when the call is what the statement enters
+    sequence_use: str = ""  # "len()" | "[...]" when the result goes straight into one; a generator fails there
     none_result_uses: list[tuple[str, int]] = field(default_factory=list)
 
     @property

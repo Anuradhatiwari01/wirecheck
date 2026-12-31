@@ -1180,6 +1180,60 @@ def _lost_context_manager_uses(ctx: CheckContext) -> Iterator[Finding]:
             )
 
 
+def _new_generators(ctx: CheckContext) -> dict[str, Symbol]:
+    """fq -> new symbol of every function that returned its result before and has a `yield` now."""
+    out: dict[str, Symbol] = {}
+    for m in ctx.changed_modules():
+        base = ctx.base_modules.get(m.path)
+        if base is None or _BINDS_BY_STRING & m.referenced_names:
+            continue
+        for qual, sym in m.symbols.items():
+            old = base.symbols.get(qual)
+            if old is None or old.kind not in ("function", "method") or old.is_generator or not sym.is_generator:
+                continue
+            # Any other decorator may turn the generator into something with a length.
+            if not {*old.decorators, *sym.decorators} <= {"staticmethod", "classmethod"}:
+                continue
+            if old.call_result == "coroutine" or old.stub or old.returns_only_none:
+                continue  # `len()` of the old result failed already
+            out[f"{m.name}.{qual}"] = sym
+    return out
+
+
+def _generator_callers(ctx: CheckContext) -> Iterator[Finding]:
+    """Old `len(load())` and `load()[0]` on a function that now returns a generator."""
+    changed = _new_generators(ctx)
+    if not changed:
+        return
+    idx = ctx.index
+    wanted = {sym.name for sym in changed.values()}
+    for m in idx.every_module():
+        if m.parse_error:
+            continue
+        for call, target, cls in _calls_of(ctx, m, wanted):
+            sym = changed.get(target.fq)
+            if sym is None or not call.sequence_use or call.expects_error or ctx.is_new_line(m, call.line):
+                continue
+            if sym.name in idx.foreign_attr_stores:
+                continue  # it may be replaced from outside
+            if target.is_method:
+                owner = target.fq.rpartition(".")[0]
+                if _known_dispatch_owner(idx, cls or owner, sym.name, _METHOD_KINDS) != owner:
+                    continue
+            fix = "[x async for x in ...]" if sym.call_result == "async generator" else "list(...)"
+            yield finding(
+                "WC202",
+                Severity.ERROR,
+                m,
+                call.line,
+                f"`{target.label}` now has a `yield` ({sym.path}:{sym.line}), so `{call.sequence_use}` "
+                "on its result raises TypeError",
+                f"Collect the items first with `{fix}` around this call, or return them from "
+                f"`{target.label}` without `yield`.",
+                target.fq,
+            )
+
+
 def _abstract_methods(m: Module, cls: str) -> dict[str, Symbol]:
     return {
         sym.name: sym
@@ -1328,11 +1382,13 @@ def _broken_abstract_constructors(ctx: CheckContext) -> Iterator[Finding]:
 
 
 def broken_callers(ctx: CheckContext) -> Iterator[Finding]:
-    """WC202: callers broken by a new signature, to or from async, a property/method change or a lost context manager."""
+    """WC202: callers broken by a new signature, a property/method change, a lost context manager, or a
+    function that became or stopped being async or became a generator."""
     yield from _property_calls(ctx)
     yield from _former_property_reads(ctx)
     yield from _async_callers(ctx)
     yield from _lost_context_manager_uses(ctx)
+    yield from _generator_callers(ctx)
     yield from _broken_abstract_constructors(ctx)
     changed = _changed_signatures(ctx)
     if not changed:
