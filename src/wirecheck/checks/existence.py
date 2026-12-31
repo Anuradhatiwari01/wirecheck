@@ -1214,8 +1214,26 @@ def _module_aliases(ctx: CheckContext, m: Module) -> dict[str, Module]:
     return out
 
 
+def _dotted_module(ctx: CheckContext, m: Module, aliases: dict[str, Module], base: str) -> Module | None:
+    """The project module that `app.store` stands for in `m`; None when it is, or may be, something else."""
+    idx = ctx.index
+    head, *parts = base.split(".")
+    if head in aliases:
+        name = aliases[head].name
+    elif all(imp.name is None and imp.alias == imp.module for imp in m.imports if imp.alias.split(".")[0] == head):
+        name = head  # `import app.store`, where the folder `app` has no `__init__.py`
+    else:
+        return None
+    for part in parts:
+        package = idx.resolve(name)
+        if package is not None and (package.has_module_getattr or _package_rebinds(ctx, name, part)):
+            return None  # a name that the package defines wins over the file `store.py`
+        name = f"{name}.{part}"
+    return idx.resolve(name)
+
+
 def unresolved_module_attributes(ctx: CheckContext) -> Iterator[Finding]:
-    """WC103: `mod.X` where `mod` is a project module without `X`."""
+    """WC103: `mod.X` or `pkg.mod.X` where `mod` is a project module without `X`."""
     idx = ctx.index
     for m in (*ctx.changed_modules(), *ctx.changed_notebooks()):
         aliases = _module_aliases(ctx, m)
@@ -1224,12 +1242,15 @@ def unresolved_module_attributes(ctx: CheckContext) -> Iterator[Finding]:
             aliases = {name: target for name, target in aliases.items() if nb.is_sure(name)}
             # A notebook is not part of the index. Strings count for `setattr(users, "extra", 1)` in any cell.
             stored = stored | m.foreign_attr_stores | m.string_refs
-        if not aliases:
-            continue
         reported: set[tuple[str, str]] = set()
         for ref in m.attr_refs:
-            target = aliases.get(ref.base)
-            if target is None or (ref.base, ref.attr) in reported or not ctx.is_new_line(m, ref.line):
+            if (ref.base, ref.attr) in reported or not ctx.is_new_line(m, ref.line):
+                continue
+            head, *parts = ref.base.split(".")
+            if parts and (stored.intersection(parts) or (nb is not None and not nb.is_sure(head))):
+                continue  # `app.store = fake`, or a notebook where `app` may be something else
+            target = _dotted_module(ctx, m, aliases, ref.base) if parts else aliases.get(head)
+            if target is None:
                 continue
             if idx.module_defines(target, ref.attr) is not False or ref.attr in stored:
                 continue  # defined, unknowable, or assigned onto some object at runtime

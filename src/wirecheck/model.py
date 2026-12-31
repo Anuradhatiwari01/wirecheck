@@ -229,7 +229,7 @@ class PatchTarget:
 
 @dataclass
 class AttrRef:
-    base: str  # local name the attribute is read from
+    base: str  # what the attribute is read from: a local name, or `app.store` when `app` is imported
     attr: str
     line: int
 

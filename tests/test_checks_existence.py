@@ -1055,6 +1055,94 @@ def test_wc103_silent_for_a_file_next_to_the_script(repo):
     assert "`helper.nope`" in f.message
 
 
+_STORE = {"app/store.py": "def save(x):\n    return x\n"}
+
+
+@pytest.mark.parametrize(
+    ("use", "wrong"),
+    [
+        ("import app.store\n\napp.store.svae(1)\n", "app.store.svae"),
+        ("import app.store\n\nprint(app.store.svae)\n", "app.store.svae"),
+        ("import app.store as s\n\ns.svae(1)\n", "s.svae"),
+        ("import app\n\napp.store.svae(1)\n", "app.store.svae"),
+        ("def run():\n    import app.store\n\n    app.store.svae(1)\n", "app.store.svae"),
+        ("import app.store\nimport app.users\n\napp.users.get_user(1)\napp.store.svae(1)\n", "app.store.svae"),
+        ("import app.store\n\napp.store.save(1).upper()\napp.store.svae.x.y\n", "app.store.svae"),
+    ],
+)
+def test_wc103_wrong_name_after_a_dotted_import(repo, use, wrong):
+    repo.write(_STORE).commit()
+    repo.write({"app/api.py": use})
+    (f,) = findings_for(repo.check(), "WC103")
+    assert f.message == f"`{wrong}`: module `app.store` has no `svae`"
+    assert "`save`" in f.hint and f.symbol == "app.store.svae"
+
+
+def test_wc103_dotted_import_reads_the_longest_module(repo):
+    repo.write({"app/db/__init__.py": "", "app/db/store.py": "def save(x):\n    return x\n"}).commit()
+    use = "import app.db.store\n\napp.db.store.save(1)\napp.db.store.svae(1)\napp.db.stroe.save(1)\n"
+    repo.write({"app/api.py": use})
+    found = findings_for(repo.check(), "WC103")
+    assert [(f.line, f.message) for f in found] == [
+        (4, "`app.db.store.svae`: module `app.db.store` has no `svae`"),
+        (5, "`app.db.stroe`: module `app.db` has no `stroe`"),
+    ]
+
+
+def test_wc103_dotted_import_from_a_folder_without_init(repo):
+    repo.write({"tools/store.py": "def save(x):\n    return x\n"}).commit()
+    repo.write({"app/api.py": "import tools.store\n\ntools.store.save(1)\ntools.store.svae(1)\n"})
+    (f,) = findings_for(repo.check(), "WC103")
+    assert f.line == 4 and "`tools.store.svae`" in f.message
+
+
+@pytest.mark.parametrize(
+    "init",
+    [
+        "from .store import Store as store\n",
+        "from app.store import store\n",
+        "store = make_store()\n",
+        "def store():\n    pass\n",
+        "from .store import *\n",
+        "def __getattr__(name):\n    return load(name)\n",
+    ],
+)
+def test_wc103_dotted_import_is_silent_when_the_package_has_its_own_name(repo, init):
+    store = "class Store:\n    pass\n\n\nstore = Store()\n"
+    repo.write({"app/__init__.py": init, "app/store.py": store}).commit()
+    repo.write({"app/api.py": "import app.store\n\napp.store.svae(1)\n"})
+    assert not findings_for(repo.check(), "WC103")
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "app.store.save(1)",
+        "app.store.save.cache.clear()",
+        "app.store.__name__",
+        "app = make_app()\napp.store.svae(1)",
+        "def run(app):\n    app.store.svae(1)",
+        "class A:\n    def run(self):\n        self.app.store.svae(1)",
+        "app.store = fake\napp.store.svae(1)",
+        "app.store.svae = fake\napp.store.svae(1)",
+        "if hasattr(app.store, 'svae'):\n    app.store.svae(1)",
+        "try:\n    app.store.svae(1)\nexcept AttributeError:\n    pass",
+        "app.store.svae(1)  # wirecheck: ignore[WC103]",
+    ],
+)
+def test_wc103_dotted_import_is_silent_when_the_use_is_fine(repo, use):
+    repo.write(_STORE).commit()
+    repo.write({"app/api.py": f"import app.store\n\n{use}\n"})
+    assert not findings_for(repo.check(), "WC103")
+
+
+@pytest.mark.parametrize("store", ["from lib import *\n", "def __getattr__(name):\n    return name\n"])
+def test_wc103_dotted_import_is_silent_for_a_module_with_unknown_names(repo, store):
+    repo.write({"app/store.py": store}).commit()
+    repo.write({"app/api.py": "import app.store\n\napp.store.svae(1)\n"})
+    assert not findings_for(repo.check(), "WC103")
+
+
 # WC104 ------------------------------------------------------------------------------
 def test_wc104_undefined_name(repo):
     repo.write({"app/api.py": "def handler(title):\n    return slugify(title)\n"})

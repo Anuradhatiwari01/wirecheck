@@ -1649,7 +1649,11 @@ def _dangling_in_module(
         if imp.name and imp.name in removed:
             yield _dangling(m, imp.line, imp.module, imp.name, removed[imp.name])
     own = gone.get(m.name, {})
-    aliases = {imp.alias: imp.module if imp.name is None else f"{imp.module}.{imp.name}" for imp in m.imports}
+    aliases = {
+        imp.alias: imp.module if imp.name is None else f"{imp.module}.{imp.name}"
+        for imp in m.imports
+        if "." not in imp.alias  # after `import app.store`, `app.store` may also be a name of the package
+    }
     reported: set[tuple[int, str]] = set()
     for ref in m.attr_refs:
         target = aliases.get(ref.base)

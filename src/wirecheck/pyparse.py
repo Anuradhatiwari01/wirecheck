@@ -1259,12 +1259,12 @@ class _Collector(ast.NodeVisitor):
         ):
             self.mod.foreign_attr_stores.add(node.attr)
         if (
-            isinstance(node.value, ast.Name)
+            (base := pyfacts.dotted(node.value))
             and isinstance(node.ctx, ast.Load)
             and not self.store_error_depth
             and not self._guarded(node.value, node.attr)
         ):
-            self.mod.attr_refs.append(AttrRef(node.value.id, node.attr, node.lineno))
+            self.mod.attr_refs.append(AttrRef(base, node.attr, node.lineno))
             self.attr_scopes.append(self.scope)
         self.generic_visit(node)
 
@@ -1598,8 +1598,12 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         and use.name not in scope.deleted
     ]
     # Only now is every scope complete: a name may be bound below the line that uses it.
+    # `app.store.save` matters only when `app` is imported, not for every `self.x.y`.
+    imported = {imp.alias.split(".")[0] for imp in mod.imports}
     mod.attr_refs = [
-        r for r, scope in zip(mod.attr_refs, collector.attr_scopes, strict=True) if not scope.hides(r.base)
+        r
+        for r, scope in zip(mod.attr_refs, collector.attr_scopes, strict=True)
+        if not scope.hides(head := r.base.split(".")[0]) and (r.base == head or head in imported)
     ]
     mod.name_calls = [
         c
