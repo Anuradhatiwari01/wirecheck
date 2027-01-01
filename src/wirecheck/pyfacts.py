@@ -320,12 +320,27 @@ def value_type(value: ast.expr | None, names: dict[str, str]) -> str:
 
 
 def call_site(node: ast.Call) -> CallSite:
+    # `*[a, b]` and `**{"k": v}` can be read, so they count like arguments written out.
+    args: list[ast.expr] = []
+    for arg in node.args:
+        literal = isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple))
+        args += arg.value.elts if literal else [arg]
+    kwnames: list[str] = []
+    kwstar = False
+    for keyword in node.keywords:
+        if keyword.arg:
+            kwnames.append(keyword.arg)
+            continue
+        keys = keyword.value.keys if isinstance(keyword.value, ast.Dict) else [None]
+        names = [k.value for k in keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+        kwnames += names
+        kwstar = kwstar or len(names) < len(keys)
     return CallSite(
         line=node.lineno,
-        nargs=sum(1 for a in node.args if not isinstance(a, ast.Starred)),
-        kwnames=[k.arg for k in node.keywords if k.arg],
-        star=any(isinstance(a, ast.Starred) for a in node.args),
-        kwstar=any(k.arg is None for k in node.keywords),
+        nargs=sum(1 for a in args if not isinstance(a, ast.Starred)),
+        kwnames=kwnames,
+        star=any(isinstance(a, ast.Starred) for a in args),
+        kwstar=kwstar,
         end_line=node.end_lineno or node.lineno,
     )
 

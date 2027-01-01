@@ -16,6 +16,8 @@
 - WC202 reports an old `with` or `async with` on a function or method that lost `@contextmanager` or
   `@asynccontextmanager` and still yields (#327).
 - WC202 reports an old `len(load())` or `load()[0]` on a function or method that became a generator (#326).
+- WC201 and WC202 count the arguments written as `*[...]`, `*(...)` or `**{...}`, so `save(**{"bad": 2})` is checked
+  like `save(bad=2)` (#253).
 - WC203 reports an entry point in `pyproject.toml` whose function the change removes or renames, such as
   `shop = "app.cli:main"` after `main` is deleted (#95).
 - WC403 warns when a new test has the name of another test in the same module or class, so only one of them runs (#107).
