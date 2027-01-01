@@ -9,15 +9,17 @@ import re
 import sys
 import tomllib
 from collections.abc import Iterator
+from fnmatch import fnmatch
 from functools import cache
 from pathlib import PurePosixPath
 
 from ..deps import _NEWER_STDLIB
-from ..gitdiff import ChangeSet, decode_source, decode_text
+from ..gitdiff import PYTHON_SUFFIXES, ChangeSet, decode_source, decode_text
 from ..index import list_files
 from ..model import Finding, HiddenUse, ImportRef, Module, NameUse, Severity
 from ..pyparse import _SUPPRESS_RE, _ignored_rules
 from . import CheckContext, bound_spec, close_matches, did_you_mean, finding, signature_hint
+from .wiring import _read_text
 
 _BUILTIN_NAMES = set(dir(builtins)) | {
     "__file__",
@@ -157,7 +159,7 @@ def _missing_module_hint(ctx: CheckContext, module: str, name: str | None) -> st
 def merge_conflicts(changes: ChangeSet) -> Iterator[Finding]:
     """Detect complete merge conflict sequences in added text lines."""
     for path in changes.changed_files:
-        if path.endswith(".py"):
+        if path.endswith(PYTHON_SUFFIXES):
             continue
 
         if changes.staged:
@@ -235,6 +237,101 @@ def syntax_errors(ctx: CheckContext) -> Iterator[Finding]:
             f"{python} cannot parse this file: {m.parse_error} (line {line})",
             "If the project requires a newer Python, run wirecheck with that version. Otherwise, fix the syntax error.",
         )
+
+
+# `ast.TypeAlias` does not exist before Python 3.12. An older Python cannot parse the statement either,
+# so there `syntax_errors` reports the file.
+_TYPE_ALIAS = getattr(ast, "TypeAlias", ())
+
+
+def _newer_syntax_in(tree: ast.Module) -> Iterator[tuple[str, tuple[int, int], list[int]]]:
+    """(construct, first Python that has it, the lines where its new syntax is written)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Match):
+            yield "`match`", (3, 10), [node.lineno]
+        elif isinstance(node, ast.TryStar):
+            yield "`except*`", (3, 11), [handler.lineno for handler in node.handlers]
+        elif isinstance(node, _TYPE_ALIAS):
+            yield "a `type` alias statement", (3, 12), [node.lineno]
+        elif params := getattr(node, "type_params", None):
+            yield "a type parameter list such as `[T]`", (3, 12), [param.lineno for param in params]
+
+
+def _parsed(source: str | None) -> ast.Module | None:
+    if not source:
+        return None
+    try:
+        return ast.parse(source.removeprefix("\ufeff"))
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _meant_for_newer_python(ctx: CheckContext, m: Module, needed: tuple[int, int]) -> bool:
+    """The project says that this one file is only for a newer Python."""
+    folders = PurePosixPath(m.path).parents
+    if m.is_test and any(
+        "collect_ignore" in (_read_text(ctx, (folder / "conftest.py").as_posix()) or "") for folder in folders
+    ):
+        return True  # pytest leaves some test files out, commonly those the running Python cannot parse
+    for folder in folders:
+        text = _read_text(ctx, (folder / "pyproject.toml").as_posix())
+        if text is None:
+            continue
+        try:
+            targets = tomllib.loads(text)
+        except ValueError:
+            return False
+        for key in ("tool", "ruff", "per-file-target-version"):
+            targets = targets.get(key)
+            if not isinstance(targets, dict):
+                return False
+        rel = PurePosixPath(m.path).relative_to(folder).as_posix()
+        for pattern, target in targets.items():
+            if fnmatch(rel, pattern) or fnmatch(PurePosixPath(rel).name, pattern):
+                found = re.fullmatch(r"py(\d)(\d+)", str(target))
+                return bool(found) and (int(found[1]), int(found[2])) >= needed
+        return False
+    return False
+
+
+def newer_syntax(ctx: CheckContext) -> Iterator[Finding]:
+    """WC100: new syntax that the oldest Python in `requires-python` cannot parse."""
+    for m in ctx.changed_modules():
+        if m.language != "python" or m.path in ctx.notebooks or m.path.endswith(".pyi"):
+            continue  # a stub is read by type checkers and never run
+        lowest = ctx.deps.min_python(m.path)
+        if lowest is None or lowest >= (3, 12):
+            continue
+        source = _read_text(ctx, m.path)
+        tree = _parsed(source)
+        if tree is None or re.search(r"^# /// script\s*$", source, re.MULTILINE):
+            continue  # inline script metadata (PEP 723) gives the script its own `requires-python`
+        base = _parsed(ctx.changes.base_sources.get(m.path))
+        # A file that already had the construct could not be imported on the old versions before.
+        had = {what for what, _, _ in _newer_syntax_in(base)} if base is not None else set()
+        for what, needed, lines in sorted(_newer_syntax_in(tree), key=lambda found: found[2][0]):
+            line = next((n for n in lines if ctx.is_new_line(m, n)), None)
+            if line is None or lowest >= needed or what in had:
+                continue
+            if _imported_under_a_guard(ctx, m) or _meant_for_newer_python(ctx, m, needed):
+                continue
+            had.add(what)  # one warning for each construct in a file
+            version = "{}.{}".format(*needed)
+            oldest = "{}.{}".format(*lowest)
+            yield finding(
+                "WC100",
+                Severity.WARNING,
+                m,
+                line,
+                f"{what} needs Python {version}, but `requires-python` allows Python {oldest}",
+                f"Python {oldest} cannot import this file. Write it without {what}, "
+                f"or raise `requires-python` to `>={version}`.",
+            )
+
+
+def wc100(ctx: CheckContext) -> Iterator[Finding]:
+    yield from syntax_errors(ctx)
+    yield from newer_syntax(ctx)
 
 
 def _candidate_paths(ctx: CheckContext, dotted: str) -> list[str]:
@@ -1652,7 +1749,7 @@ def _unknown_member_finding(ctx: CheckContext, m: Module, receiver: str, attr: s
 
 
 RULES = {
-    "WC100": syntax_errors,
+    "WC100": wc100,
     "WC101": wc101,
     "WC102": unknown_packages,
     "WC103": unresolved_module_attributes,
