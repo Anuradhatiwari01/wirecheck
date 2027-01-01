@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import builtins
 import io
@@ -16,7 +17,15 @@ from pathlib import PurePosixPath
 from .. import gitdiff
 from ..index import _DICT_BASES, _NON_SYMBOL_EXTS, ProjectIndex, Ref, _signature_trusted
 from ..model import CallSite, Finding, ImportRef, MemberAccess, Module, ParamSpec, Severity, Symbol
-from ..pyfacts import _expects_raise, _walk_own, annotation_type, dotted, local_types, normalise_data_path
+from ..pyfacts import (
+    _expects_attribute_error,
+    _expects_raise,
+    _walk_own,
+    annotation_type,
+    dotted,
+    local_types,
+    normalise_data_path,
+)
 from ..pyparse import _SUPPRESS_RE, _dotted, _ignored_rules
 from . import CheckContext, bound_spec, did_you_mean, finding, signature_hint
 from .wiring import _catches_key_error, _read_text, _suppresses_key_error
@@ -533,6 +542,241 @@ def bad_click_options(ctx: CheckContext) -> Iterator[Finding]:
                         f"{close} {hint}" if close else hint,
                         f"{m.name}.{node.name}",
                     )
+
+
+_ARGPARSE_ACTIONS = {"store", "store_const", "store_true", "store_false", "append", "append_const", "count", "extend"}
+_ARGPARSE_GROUPS = {"add_argument_group", "add_mutually_exclusive_group"}
+_PARSER_CALLS = _ARGPARSE_GROUPS | {
+    "add_argument",
+    "parse_args",
+    "error",
+    "exit",
+    "print_help",
+    "print_usage",
+    "format_help",
+    "format_usage",
+}
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _argument_name(call: ast.Call) -> tuple[bool, str | None]:
+    """(known, name): the attribute one `add_argument` call creates, None for help and version."""
+    keywords = {kw.arg: kw.value for kw in call.keywords}
+    flags = [a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value]
+    if None in keywords or len(flags) != len(call.args):
+        return False, None
+    action = keywords.get("action")
+    if action is not None:
+        if isinstance(action, ast.Constant) and action.value in ("help", "version"):
+            return True, None
+        standard = isinstance(action, ast.Constant) and action.value in _ARGPARSE_ACTIONS
+        if not standard and ast.unparse(action) not in ("argparse.BooleanOptionalAction", "BooleanOptionalAction"):
+            return False, None  # a custom action may set any attribute
+    if "dest" in keywords:
+        dest = keywords["dest"]
+        if isinstance(dest, ast.Constant) and isinstance(dest.value, str):
+            return True, dest.value
+        if not (isinstance(dest, ast.Constant) and dest.value is None):
+            return False, None
+    if not flags:
+        return False, None
+    if not flags[0].startswith("-"):
+        return True, flags[0]  # a positional keeps its dashes
+    flag = next((f for f in flags if f.startswith("--")), flags[0])
+    return True, flag.lstrip("-").replace("-", "_")
+
+
+def _argparse_reads(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, constructors: set[str]
+) -> Iterator[tuple[ast.Attribute, str, set[str]]]:
+    """(read, parser name, option names) for each `args.x` that the parser of this function never sets."""
+    nodes = list(ast.walk(function))
+    parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+    bound: dict[str, int] = {}
+    for node in nodes:
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound[node.id] = bound.get(node.id, 0) + 1
+        elif isinstance(node, ast.arg):
+            bound[node.arg] = bound.get(node.arg, 0) + 1
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            for name in node.names:
+                bound[name] = bound.get(name, 0) + 2
+
+    if any(isinstance(n, ast.Attribute) and n.attr == "dest" and isinstance(n.ctx, ast.Store) for n in nodes):
+        return  # `action = parser.add_argument(...)` followed by `action.dest = ...` renames the option
+
+    def assigned_name(node: ast.AST) -> str:
+        """The one name that takes the value of `node`, if it is bound only once."""
+        parent = parents.get(node)
+        if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
+            target = parent.targets[0]
+        elif isinstance(parent, ast.AnnAssign):
+            target = parent.target
+        else:
+            return ""
+        return target.id if isinstance(target, ast.Name) and bound[target.id] == 1 else ""
+
+    def uses(name: str) -> list[ast.Name]:
+        return [n for n in nodes if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)]
+
+    for node in nodes:
+        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in constructors):
+            continue
+        parser = assigned_name(node)
+        if not parser or any(kw.arg in (None, "parents", "prefix_chars") for kw in node.keywords):
+            continue
+        options: set[str] = set()
+        results: list[str] = []
+        holders, known = [parser], True
+        for holder in holders:  # the parser, then every argument group found on the way
+            todo: list[ast.expr] = list(uses(holder))
+            while todo and known:
+                use = todo.pop()
+                method = parents.get(use)
+                call = parents.get(method) if method is not None else None
+                if not (isinstance(method, ast.Attribute) and isinstance(call, ast.Call) and call.func is method):
+                    known = False  # passed on, returned or stored: anything can add options
+                elif method.attr not in (_PARSER_CALLS if holder == parser else _ARGPARSE_GROUPS | {"add_argument"}):
+                    known = False  # subparsers, set_defaults and the like
+                elif method.attr == "add_argument":
+                    known, name = _argument_name(call)
+                    if name:
+                        options.add(name)
+                elif method.attr in _ARGPARSE_GROUPS:
+                    if group := assigned_name(call):
+                        holders.append(group)
+                    elif isinstance(parents.get(call), ast.Attribute):
+                        todo.append(call)  # `parser.add_argument_group().add_argument(...)`
+                    else:
+                        known = False
+                elif method.attr == "parse_args":
+                    result = assigned_name(call)
+                    if len(call.args) > 1 or any(kw.arg != "args" for kw in call.keywords):
+                        known = False  # `namespace=` brings its own attributes
+                    elif result:
+                        results.append(result)
+        if not known:
+            continue
+        for result in results:
+            yield from _unknown_reads(function, parents, uses(result), parser, options)
+
+
+def _unknown_reads(
+    function: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    uses: list[ast.Name],
+    parser: str,
+    options: set[str],
+) -> Iterator[tuple[ast.Attribute, str, set[str]]]:
+    """The reads of the parsed arguments that no option and no assignment explains."""
+    reads: list[ast.Attribute] = []
+    stored: set[str] = set()
+    escapes: list[int] = []  # from these lines on, other code may have added attributes
+    for use in uses:
+        parent = parents[use]
+        if isinstance(parent, ast.Attribute) and parent.attr != "__dict__":
+            if isinstance(parent.ctx, ast.Load):
+                reads.append(parent)
+            else:
+                stored.add(parent.attr)
+            continue
+        asks = isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.args[:1] == [use]
+        if asks and parent.func.id in ("hasattr", "getattr"):
+            name = parent.args[1] if len(parent.args) > 1 else None
+            if isinstance(name, ast.Constant) and parent.func.id == "hasattr":
+                stored.add(str(name.value))  # the code asks first
+            continue
+        if (
+            isinstance(parent, ast.Compare)
+            and isinstance(parent.ops[0], ast.In | ast.NotIn)
+            and use in parent.comparators
+            and isinstance(parent.left, ast.Constant)
+        ):
+            stored.add(str(parent.left.value))  # `"x" in args`
+            continue
+        line, node = use.lineno, parent
+        while node is not function:
+            if isinstance(node, ast.For | ast.AsyncFor | ast.While):
+                line = node.lineno  # a later pass of the loop reads after this line
+            node = parents[node]
+        escapes.append(line)
+
+    for read in reads:
+        if read.attr in options or read.attr in stored or hasattr(argparse.Namespace, read.attr):
+            continue
+        if read.attr.startswith("__"):
+            continue
+        node, safe = read, True
+        while node is not function and safe:
+            parent = parents[node]
+            if isinstance(parent, ast.Try | ast.TryStar) and node in parent.body:
+                safe = not parent.handlers
+            elif isinstance(parent, ast.With | ast.AsyncWith) and node in parent.body:
+                safe = not any(_expects_attribute_error(item.context_expr) for item in parent.items)
+            elif isinstance(parent, (*_DEFINITIONS, ast.Lambda)) and parent is not function:
+                safe = not escapes  # it may run at any time
+            node = parent
+        if safe and (not escapes or read.lineno < min(escapes)):
+            yield read, parser, options
+
+
+def _argparse_problems(tree: ast.Module) -> Iterator[tuple[str, ast.Attribute, str, set[str]]]:
+    constructors: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            constructors |= {f"{a.asname or a.name}.ArgumentParser" for a in node.names if a.name == "argparse"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "argparse" and not node.level:
+            constructors |= {a.asname or a.name for a in node.names if a.name == "ArgumentParser"}
+    if not constructors:
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            for read, parser, options in _argparse_reads(node, constructors):
+                yield node.name, read, parser, options
+
+
+def bad_argparse_reads(ctx: CheckContext) -> Iterator[Finding]:
+    """WC201: an argparse option read under a name the parser never sets, which raises AttributeError."""
+    if ctx.index.resolve("argparse") is not None:
+        return  # a project module called `argparse`
+    for m in ctx.changed_modules():
+        if m.language != "python" or m.path in ctx.notebooks:
+            continue
+        source = _read_text(ctx, m.path, encoding="utf-8-sig")
+        if not source or "argparse" not in source:
+            continue
+        try:
+            problems = list(_argparse_problems(ast.parse(source)))
+        except SyntaxError:
+            continue
+        if not problems:
+            continue
+        before: set[tuple[str, str]] = set()
+        try:
+            base = ast.parse((ctx.changes.base_sources.get(m.path) or "").removeprefix("\ufeff"))
+            before = {(function, read.attr) for function, read, _, _ in _argparse_problems(base)}
+        except SyntaxError:
+            pass
+        reported: set[tuple[str, str]] = set()
+        for function, read, parser, options in sorted(problems, key=lambda problem: problem[1].lineno):
+            key = (function, read.attr)
+            # An old read counts too when this change renamed or removed the option.
+            if key in reported or (key in before and not ctx.is_new_line(m, read.lineno)):
+                continue
+            reported.add(key)
+            written = f"{ast.unparse(read.value)}.{read.attr}"
+            close = did_you_mean(read.attr, options)
+            listed = ", ".join(f"`{name}`" for name in sorted(options)[:8])
+            hint = close or (f"`{parser}` sets: {listed}." if listed else f"`{parser}` has no options.")
+            yield finding(
+                "WC201",
+                Severity.ERROR,
+                m,
+                read.lineno,
+                f"`{written}`: no option of `{parser}` is stored as `{read.attr}`",
+                hint,
+                f"{m.name}.{function}",
+            )
 
 
 _ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch"}
@@ -1723,7 +1967,7 @@ class RemovedFile:
 def _removed_files(ctx: CheckContext) -> list[RemovedFile]:
     idx = ctx.index
     new_path_of = {old: new for new, old in ctx.changes.renamed_from.items()}
-    removed = [p for p in sorted(ctx.changes.removed_paths()) if p.endswith(".py")]
+    removed = [p for p in sorted(ctx.changes.removed_paths()) if p.endswith(gitdiff.PYTHON_SUFFIXES)]
     if not removed:
         return []
     # Built once: a change may remove hundreds of files from a large project.
@@ -2374,6 +2618,7 @@ RULES = {
         bad_flask_routes(ctx),
         bad_non_exception_raise_or_except(ctx),
         bad_typed_dict_keys(ctx),
+        bad_argparse_reads(ctx),
     ),
     "WC202": broken_callers,
     "WC203": dangling_references,
