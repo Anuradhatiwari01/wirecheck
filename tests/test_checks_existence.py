@@ -7,6 +7,7 @@ import pytest
 
 from helpers_repo import Repo, findings_for
 from wirecheck.checks.existence import _REMOVED_STDLIB
+from wirecheck.model import Severity
 
 BASE = {
     "pyproject.toml": """
@@ -2504,3 +2505,112 @@ def test_wc201_argparse_renamed_option_breaks_an_old_read(tmp_path):
 def test_wc201_argparse_old_wrong_read_is_not_reported_again(tmp_path):
     base = _argparse_source("print(args.dryrun)")
     assert not _argparse_findings(tmp_path, base + "    print(1)\n", base=base)
+
+
+def _syntax_findings(tmp_path, added, *, requires=">=3.9", base="x = 1\n", path="app/mod.py"):
+    repo = Repo(tmp_path)
+    project = f'[project]\nname = "x"\nversion = "0"\nrequires-python = "{requires}"\n'
+    repo.write({"pyproject.toml": project, "app/__init__.py": "", path: base}).commit()
+    repo.write({path: added})
+    return findings_for(repo.check(), "WC100")
+
+
+_MATCH = 'status = "paid"\nmatch status:\n    case "paid":\n        pass\n'
+_EXCEPT_STAR = "try:\n    pass\nexcept* ValueError:\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("code", "requires", "needed", "line"),
+    [
+        (_MATCH, ">=3.9", "3.10", 2),
+        (_EXCEPT_STAR, ">=3.10", "3.11", 3),
+        ("type Ids = list[int]\n", ">=3.11", "3.12", 1),
+        ("def first[T](items: list[T]) -> T:\n    return items[0]\n", ">=3.11", "3.12", 1),
+        ("class Box[T]:\n    pass\n", ">=3.11", "3.12", 1),
+    ],
+)
+def test_wc100_syntax_newer_than_requires_python(tmp_path, code, requires, needed, line):
+    if needed == "3.12" and sys.version_info < (3, 12):
+        pytest.skip("this Python cannot parse the syntax")
+    [found] = _syntax_findings(tmp_path, code, requires=requires)
+    assert found.severity == Severity.WARNING and found.line == line
+    assert f"needs Python {needed}" in found.message
+
+
+@pytest.mark.parametrize(
+    ("code", "requires"),
+    [
+        (_MATCH, ">=3.10"),
+        (_EXCEPT_STAR, ">=3.11"),
+        (_MATCH, "<4"),
+        ('match = "paid"\ntype = match\nprint(type, match)\n', ">=3.9"),
+        ("try:\n    pass\nexcept ValueError:\n    pass\n", ">=3.9"),
+        ('from typing import TypeVar\n\nT = TypeVar("T")\n', ">=3.9"),
+    ],
+)
+def test_wc100_syntax_the_project_allows(tmp_path, code, requires):
+    assert not _syntax_findings(tmp_path, code, requires=requires)
+
+
+def test_wc100_file_already_used_the_syntax(tmp_path):
+    assert not _syntax_findings(tmp_path, _MATCH + _MATCH, base=_MATCH)
+
+
+def test_wc100_stub_file(tmp_path):
+    assert not _syntax_findings(tmp_path, _MATCH, path="app/mod.pyi", base="x: int\n")
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "import sys\n\nif sys.version_info >= (3, 10):\n    import app.mod\n",
+        "try:\n    import app.mod\nexcept SyntaxError:\n    pass\n",
+    ],
+)
+def test_wc100_module_imported_only_under_a_guard(tmp_path, guard):
+    Repo(tmp_path).write({"app/main.py": guard})
+    assert not _syntax_findings(tmp_path, _MATCH)
+
+
+@pytest.mark.parametrize(("inner", "count"), [(">=3.10", 0), (">=3.9", 1)])
+def test_wc100_requires_python_of_the_nearest_project(tmp_path, inner, count):
+    project = f'[project]\nname = "tool"\nversion = "0"\nrequires-python = "{inner}"\n'
+    Repo(tmp_path).write({"tool/pyproject.toml": project})
+    outer = ">=3.9" if inner == ">=3.10" else ">=3.12"
+    assert len(_syntax_findings(tmp_path, _MATCH, requires=outer, path="tool/mod.py")) == count
+
+
+@pytest.mark.parametrize(("target", "count"), [("py310", 0), ("py39", 1)])
+def test_wc100_ruff_target_version_of_one_file(tmp_path, target, count):
+    project = f"""
+        [project]
+        name = "x"
+        requires-python = ">=3.9"
+
+        [tool.ruff.per-file-target-version]
+        "app/mod.py" = "{target}"
+    """
+    repo = Repo(tmp_path).write({"pyproject.toml": project, "app/mod.py": "x = 1\n"}).commit()
+    repo.write({"app/mod.py": _MATCH})
+    assert len(findings_for(repo.check(), "WC100")) == count
+
+
+def test_wc100_test_file_that_pytest_may_leave_out(tmp_path):
+    conftest = 'import sys\n\ncollect_ignore = [] if sys.version_info >= (3, 10) else ["test_match.py"]\n'
+    Repo(tmp_path).write({"tests/conftest.py": conftest})
+    assert not _syntax_findings(tmp_path, _MATCH, path="tests/test_match.py")
+
+
+@pytest.mark.parametrize(
+    "tool, head, count",
+    [
+        ("[tool]\nruff = 3\n", "", 1),
+        ("[tool.ruff]\nper-file-target-version = 3\n", "", 1),
+        ("", '# /// script\n# requires-python = ">=3.12"\n# ///\n', 0),
+    ],
+)
+def test_wc100_newer_syntax_odd_ruff_table_and_inline_script(tmp_path, tool, head, count):
+    project = '[project]\nname = "app"\nversion = "1"\nrequires-python = ">=3.9"\n'
+    repo = Repo(tmp_path).write({"pyproject.toml": project + tool}).commit()
+    repo.write({"run.py": head + "match 1:\n    case _:\n        pass\n"})
+    assert len(findings_for(repo.check(), "WC100")) == count

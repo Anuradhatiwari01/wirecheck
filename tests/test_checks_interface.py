@@ -2105,6 +2105,15 @@ def test_wc203_config_names_the_new_place_of_a_renamed_file(repo):
     assert f.path == "Dockerfile"
 
 
+def test_wc203_workflow_still_starts_a_renamed_pyw_script(repo):
+    workflow = ".github/workflows/gui.yml"
+    repo.write({"app/gui.pyw": "print(1)\n", workflow: "      - run: python app/gui.pyw\n"}).commit("gui")
+    repo.git("mv", "app/gui.pyw", "app/launcher.pyw")
+    (f,) = findings_for(repo.check(), "WC203")
+    assert (f.path, f.symbol) == (workflow, "app/gui.pyw")
+    assert "app/launcher.pyw" in f.hint
+
+
 def test_wc203_module_that_became_a_package_still_runs_by_name(repo):
     docker = "CMD python -m app.worker\nRUN python app/worker.py\n"
     repo.write({"app/worker.py": "X = 1\n", "Dockerfile": docker}).commit("p")

@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config, cache_dir
-from .gitdiff import StagedTree, decode_source
+from .gitdiff import PYTHON_SUFFIXES, StagedTree, decode_source
 from .model import (
     AttrRef,
     CallSite,
@@ -67,7 +67,7 @@ _CONFIG_SLASH_HANDLER_RE = re.compile(
 )
 _NON_SYMBOL_EXTS = {
     "cfg", "conf", "css", "csv", "env", "gif", "gz", "htm", "html", "ico", "ini", "jpeg", "jpg",
-    "js", "json", "lock", "log", "md", "pdf", "png", "py", "pyc", "rst", "sh", "sql", "svg",
+    "js", "json", "lock", "log", "md", "pdf", "png", "py", "pyc", "pyw", "rst", "sh", "sql", "svg",
     "tar", "toml", "ts", "txt", "wasm", "xml", "yaml", "yml", "zip",
 }  # fmt: skip
 _CACHE_SCHEMA = 68
@@ -316,6 +316,7 @@ def module_name_for(rel: str, source_roots: list[str]) -> str:
         if sr != "." and rel.startswith(sr + "/") and len(sr) > len(best):
             best = sr
     inner = rel[len(best) + 1 :] if best else rel
+    # Only .py is importable. Keep the .pyw suffix so GUI scripts go into index.scripts.
     parts = inner[:-3].split("/") if inner.endswith(".py") else inner.split("/")
     if parts and parts[-1] == "__init__":
         parts = parts[:-1]
@@ -1263,7 +1264,7 @@ def build_index(
         files = sorted(set(list_files(root, cfg)) | {p for p, s in overrides.items() if s is not None})
     else:
         files = sorted(p for p in staged_tree.blobs if not cfg.is_excluded(p))
-    py_files = [f for f in files if f.endswith(".py") and not (f in overrides and overrides[f] is None)]
+    py_files = [f for f in files if f.endswith(PYTHON_SUFFIXES) and not (f in overrides and overrides[f] is None)]
     text_files = [p for p in files if Path(p).suffix in _CONFIG_SUFFIXES or Path(p).name in _CONFIG_NAMES]
     if staged_tree is None:
         sources = _read_sources(root, py_files, overrides, cfg)
