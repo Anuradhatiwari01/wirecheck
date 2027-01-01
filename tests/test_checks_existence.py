@@ -2523,3 +2523,18 @@ def test_wc100_test_file_that_pytest_may_leave_out(tmp_path):
     conftest = 'import sys\n\ncollect_ignore = [] if sys.version_info >= (3, 10) else ["test_match.py"]\n'
     Repo(tmp_path).write({"tests/conftest.py": conftest})
     assert not _syntax_findings(tmp_path, _MATCH, path="tests/test_match.py")
+
+
+@pytest.mark.parametrize(
+    "tool, head, count",
+    [
+        ("[tool]\nruff = 3\n", "", 1),
+        ("[tool.ruff]\nper-file-target-version = 3\n", "", 1),
+        ("", '# /// script\n# requires-python = ">=3.12"\n# ///\n', 0),
+    ],
+)
+def test_wc100_newer_syntax_odd_ruff_table_and_inline_script(tmp_path, tool, head, count):
+    project = '[project]\nname = "app"\nversion = "1"\nrequires-python = ">=3.9"\n'
+    repo = Repo(tmp_path).write({"pyproject.toml": project + tool}).commit()
+    repo.write({"run.py": head + "match 1:\n    case _:\n        pass\n"})
+    assert len(findings_for(repo.check(), "WC100")) == count

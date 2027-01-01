@@ -278,9 +278,13 @@ def _meant_for_newer_python(ctx: CheckContext, m: Module, needed: tuple[int, int
         if text is None:
             continue
         try:
-            targets = tomllib.loads(text).get("tool", {}).get("ruff", {}).get("per-file-target-version", {})
+            targets = tomllib.loads(text)
         except ValueError:
             return False
+        for key in ("tool", "ruff", "per-file-target-version"):
+            targets = targets.get(key)
+            if not isinstance(targets, dict):
+                return False
         rel = PurePosixPath(m.path).relative_to(folder).as_posix()
         for pattern, target in targets.items():
             if fnmatch(rel, pattern) or fnmatch(PurePosixPath(rel).name, pattern):
@@ -298,9 +302,10 @@ def newer_syntax(ctx: CheckContext) -> Iterator[Finding]:
         lowest = ctx.deps.min_python(m.path)
         if lowest is None or lowest >= (3, 12):
             continue
-        tree = _parsed(_read_text(ctx, m.path))
-        if tree is None:
-            continue
+        source = _read_text(ctx, m.path)
+        tree = _parsed(source)
+        if tree is None or re.search(r"^# /// script\s*$", source, re.MULTILINE):
+            continue  # inline script metadata (PEP 723) gives the script its own `requires-python`
         base = _parsed(ctx.changes.base_sources.get(m.path))
         # A file that already had the construct could not be imported on the old versions before.
         had = {what for what, _, _ in _newer_syntax_in(base)} if base is not None else set()
