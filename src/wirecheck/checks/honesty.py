@@ -121,7 +121,8 @@ def _parent_allows_placeholder(ctx: CheckContext, m: Module, sym: Symbol) -> boo
         return False
     idx = ctx.index
     if sym.stub == "pass":
-        if _markers_in(m, sym):
+        # An override that did real work before the change lost it, whatever its parent does.
+        if _markers_in(m, sym) or all(s.qualname != sym.qualname for s in ctx.new_symbols(m)):
             return False
         info = m.classes.get(owner)
         if info is None:

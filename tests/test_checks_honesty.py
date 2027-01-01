@@ -3334,3 +3334,19 @@ def test_wc403_ruff_existing_config_ignores_deleted_flake8(repo):
     findings = [f for f in findings_for(repo.check(), "WC403") if f.severity.value == "warning" and "F821" in f.message]
     assert len(findings) == 1
     assert findings[0].line == 3
+
+
+def test_wc401_override_that_lost_its_body_is_reported(tmp_path):
+    before = """
+    class Loud:
+        def log(self, message):
+            print(message)
+
+    class Quiet(Loud):
+        def log(self, message):
+            print(message.lower())
+    """
+    repo = Repo(tmp_path).write({"app.py": before}).commit()
+    repo.write({"app.py": before.replace("print(message.lower())", "pass")})
+    (f,) = findings_for(repo.check(), "WC401")
+    assert "`Quiet.log` lost its implementation" in f.message
