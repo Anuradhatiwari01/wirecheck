@@ -1692,7 +1692,7 @@ class RemovedFile:
 def _removed_files(ctx: CheckContext) -> list[RemovedFile]:
     idx = ctx.index
     new_path_of = {old: new for new, old in ctx.changes.renamed_from.items()}
-    removed = [p for p in sorted(ctx.changes.removed_paths()) if p.endswith(".py")]
+    removed = [p for p in sorted(ctx.changes.removed_paths()) if p.endswith(gitdiff.PYTHON_SUFFIXES)]
     if not removed:
         return []
     # Built once: a change may remove hundreds of files from a large project.

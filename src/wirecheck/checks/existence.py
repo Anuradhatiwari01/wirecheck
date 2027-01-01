@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import PurePosixPath
 
 from ..deps import _NEWER_STDLIB
-from ..gitdiff import ChangeSet, decode_source, decode_text
+from ..gitdiff import PYTHON_SUFFIXES, ChangeSet, decode_source, decode_text
 from ..index import list_files
 from ..model import Finding, HiddenUse, ImportRef, Module, NameUse, Severity
 from ..pyparse import _SUPPRESS_RE, _ignored_rules
@@ -159,7 +159,7 @@ def _missing_module_hint(ctx: CheckContext, module: str, name: str | None) -> st
 def merge_conflicts(changes: ChangeSet) -> Iterator[Finding]:
     """Detect complete merge conflict sequences in added text lines."""
     for path in changes.changed_files:
-        if path.endswith(".py"):
+        if path.endswith(PYTHON_SUFFIXES):
             continue
 
         if changes.staged:
