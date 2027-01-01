@@ -807,3 +807,9 @@ def test_wc301_a_parameter_that_a_subclass_reads_is_silent(repo):
     repo.write({"app/net.py": code.format("", "")}).commit()
     repo.write({"app/net.py": code.format(", b=1", " + b")})
     assert not findings_for(repo.check(), "WC301")
+
+
+def test_wc302_module_used_by_a_pyw_script_is_wired(tmp_path):
+    repo = Repo(tmp_path).write({"app/__init__.py": ""}).commit()
+    repo.write({"app/lib.py": "def start():\n    return 1\n", "app/gui.pyw": "from app.lib import start\nstart()\n"})
+    assert not findings_for(repo.check(), "WC302")

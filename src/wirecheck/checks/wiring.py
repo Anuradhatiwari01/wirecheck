@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 from ..gitdiff import PYTHON_SUFFIXES
+from ..index import ProjectIndex
 from ..model import Finding, Module, Severity, Symbol
 from . import CheckContext, finding, location
 
@@ -264,13 +265,18 @@ def missed_registrations(ctx: CheckContext) -> Iterator[Finding]:
         )
 
 
+def _application_imports(idx: ProjectIndex, importers: set[str]) -> bool:
+    """Whether code other than tests is among the importers: a module, or a script such as `gui.pyw`."""
+    return any((mod := idx.resolve(name)) is not None and not mod.is_test for name in importers)
+
+
 def _unwired_kind(ctx: CheckContext, m: Module) -> str:
     """'none' (nothing imports it), 'tests' (only tests do) or '' (wired or unknowable)."""
     idx = ctx.index
     if idx.config_mentions(m.name) or _dynamic_discovery_near(ctx, m):
         return ""
     importers = idx.importers_of(m.name)
-    if any(i in idx.modules and not idx.modules[i].is_test for i in importers):
+    if _application_imports(idx, importers):
         return ""
     return "tests" if importers else "none"
 
@@ -293,7 +299,7 @@ def _sibling_wiring(ctx: CheckContext, m: Module) -> tuple[int, int]:
             continue
         total += 1
         importers = idx.importers_of(other.name)
-        if idx.config_mentions(other.name) or any(i in idx.modules and not idx.modules[i].is_test for i in importers):
+        if idx.config_mentions(other.name) or _application_imports(idx, importers):
             wired += 1
     return total, wired
 
