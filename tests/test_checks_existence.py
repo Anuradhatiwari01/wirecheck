@@ -2480,6 +2480,8 @@ def test_wc201_argparse_option_read_under_a_wrong_name(tmp_path, options, read):
         ("", "try:\n    print(args.added)\nexcept AttributeError:\n    pass"),
         ("", "args = load()\nprint(args.added)"),
         ("", 'if "added" in args:\n    print(args.added)'),
+        ("", "args.__dict__.update(added=1)\nprint(args.added)"),
+        ("", "import contextlib\nwith contextlib.suppress(AttributeError):\n    print(args.added)"),
         ('action = parser.add_argument("--x")\naction.dest = "y"', "print(args.y)"),
     ],
 )

@@ -17,7 +17,15 @@ from pathlib import PurePosixPath
 from .. import gitdiff
 from ..index import _DICT_BASES, _NON_SYMBOL_EXTS, ProjectIndex, Ref, _signature_trusted
 from ..model import CallSite, Finding, ImportRef, MemberAccess, Module, ParamSpec, Severity, Symbol
-from ..pyfacts import _expects_raise, _walk_own, annotation_type, dotted, local_types, normalise_data_path
+from ..pyfacts import (
+    _expects_attribute_error,
+    _expects_raise,
+    _walk_own,
+    annotation_type,
+    dotted,
+    local_types,
+    normalise_data_path,
+)
 from ..pyparse import _SUPPRESS_RE, _dotted, _ignored_rules
 from . import CheckContext, bound_spec, did_you_mean, finding, signature_hint
 from .wiring import _catches_key_error, _read_text, _suppresses_key_error
@@ -635,7 +643,7 @@ def _unknown_reads(
     escapes: list[int] = []  # from these lines on, other code may have added attributes
     for use in uses:
         parent = parents[use]
-        if isinstance(parent, ast.Attribute):
+        if isinstance(parent, ast.Attribute) and parent.attr != "__dict__":
             if isinstance(parent.ctx, ast.Load):
                 reads.append(parent)
             else:
@@ -672,6 +680,8 @@ def _unknown_reads(
             parent = parents[node]
             if isinstance(parent, ast.Try | ast.TryStar) and node in parent.body:
                 safe = not parent.handlers
+            elif isinstance(parent, ast.With | ast.AsyncWith) and node in parent.body:
+                safe = not any(_expects_attribute_error(item.context_expr) for item in parent.items)
             elif isinstance(parent, (*_DEFINITIONS, ast.Lambda)) and parent is not function:
                 safe = not escapes  # it may run at any time
             node = parent
