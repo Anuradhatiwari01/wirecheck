@@ -28,8 +28,14 @@
 **Catches more**
 - WC201 checks the arguments of `super().__init__()` when the class has exactly one base class, in the project (#92).
 - WC201 checks the arguments of other `super().method()` calls the same way (#313).
+- WC201 reports `await` on a project function that is not `async` and only returns plain values (#255).
+- WC100 warns on new `match`, `except*`, `type` statements and type parameter lists when `requires-python` allows a
+  Python that cannot parse them (#420).
 - WC201 reports a Flask route whose path and function parameters do not have the same names (#435).
+- WC201 reports an `argparse` option read under a name the parser never sets, such as `args.dryrun` for `--dry-run`
+  (#433).
 - WC201 reports a click option whose name the command function does not accept (#434).
+- WC103 reports a wrong name after `import app.store`, such as `app.store.svae` (#246).
 - WC105 reports `with` or `async with` on a project class that does not have the context manager methods (#316).
 - Claims: a partial test run behind `docker compose run` and `conda run` no longer counts as a full run (#276).
 - WC201 reports a method that takes no parameter at all, so calling it on an instance raises

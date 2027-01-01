@@ -101,6 +101,7 @@ class Symbol:
     # What a call gives: "coroutine", "async generator", "value" (certainly nothing to await) or "" (unknown).
     call_result: str = ""
     returns_only_none: bool = False
+    returns_plain_value: bool = False  # undecorated, and every `return` gives a literal or nothing
     is_generator: bool = False  # the body yields and the name is not assigned again
     parameter_lines: dict[str, int] = field(default_factory=dict)
     unread_parameters: list[str] = field(default_factory=list)
@@ -230,7 +231,7 @@ class PatchTarget:
 
 @dataclass
 class AttrRef:
-    base: str  # local name the attribute is read from
+    base: str  # what the attribute is read from: a local name, or `app.store` when `app` is imported
     attr: str
     line: int
 

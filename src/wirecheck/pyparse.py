@@ -593,6 +593,9 @@ class _Collector(ast.NodeVisitor):
                 property_value=pyfacts.property_value(node) if self.class_stack else "",
                 call_result=pyfacts.call_result(node),
                 returns_only_none=(qual not in self.mod.symbols and pyfacts.returns_only_none(node)),
+                returns_plain_value=(
+                    qual not in self.mod.symbols and not self.type_checking_depth and pyfacts.returns_plain_value(node)
+                ),
                 is_generator=pyfacts.is_generator(node),
             )
             sym = self.mod.symbols[qual]
@@ -1260,12 +1263,12 @@ class _Collector(ast.NodeVisitor):
         ):
             self.mod.foreign_attr_stores.add(node.attr)
         if (
-            isinstance(node.value, ast.Name)
+            (base := pyfacts.dotted(node.value))
             and isinstance(node.ctx, ast.Load)
             and not self.store_error_depth
             and not self._guarded(node.value, node.attr)
         ):
-            self.mod.attr_refs.append(AttrRef(node.value.id, node.attr, node.lineno))
+            self.mod.attr_refs.append(AttrRef(base, node.attr, node.lineno))
             self.attr_scopes.append(self.scope)
         self.generic_visit(node)
 
@@ -1573,7 +1576,7 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         mod.module_lambdas[bound_name] = None
     for sym in mod.top_level():
         if sym.kind == "function" and sym.name in (collector.module_rebound | collector.rebound):
-            sym.returns_only_none = False
+            sym.returns_only_none = sym.returns_plain_value = False
     mod.top_bound_lines = dict(collector.module_scope.binds)
     mod.hidden_loads = [
         HiddenUse(use.name, use.line, collector.bound_lines[use.name])
@@ -1600,8 +1603,12 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         and use.name not in scope.deleted
     ]
     # Only now is every scope complete: a name may be bound below the line that uses it.
+    # `app.store.save` matters only when `app` is imported, not for every `self.x.y`.
+    imported = {imp.alias.split(".")[0] for imp in mod.imports}
     mod.attr_refs = [
-        r for r, scope in zip(mod.attr_refs, collector.attr_scopes, strict=True) if not scope.hides(r.base)
+        r
+        for r, scope in zip(mod.attr_refs, collector.attr_scopes, strict=True)
+        if not scope.hides(head := r.base.split(".")[0]) and (r.base == head or head in imported)
     ]
     mod.name_calls = [
         c

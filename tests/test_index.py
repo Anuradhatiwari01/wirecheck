@@ -81,6 +81,13 @@ def test_module_names_and_source_roots(idx):
     assert module_name_for("src/shop/a-b.py", ["src", "."]) == ""  # not importable
 
 
+def test_pyw_is_a_script_and_does_not_shadow_a_module(tmp_path):
+    idx = make(tmp_path, {"app/gui.py": "x = 1\n", "app/gui.pyw": "x = 2\n"})
+    script = idx.module_at("app/gui.pyw")
+    assert script is not None and not script.importable
+    assert idx.resolve("app.gui").path == "app/gui.py"
+
+
 def test_resolution_through_reexports_and_aliases(idx):
     views = idx.modules["shop.views"]
     assert idx.resolve_dotted(views, "Order").fq == "shop.models.Order"
